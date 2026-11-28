@@ -445,16 +445,17 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
   end
 
   describe "through the bridge" do
-    defp start_bridge(root, cli) do
+    defp start_bridge(root, cli, opts \\ []) do
       {:ok, bridge} =
         AdapterBridge.start_link(
           adapter: ClaudeSDK,
-          adapter_opts: [
-            cli_path: cli,
-            cwd: root,
-            workspace_roots: [root],
-            claude_config_dir: Path.join(root, "config")
-          ]
+          adapter_opts:
+            [
+              cli_path: cli,
+              cwd: root,
+              workspace_roots: [root],
+              claude_config_dir: Path.join(root, "config")
+            ] ++ opts
         )
 
       send_request(bridge, 1, "initialize", %{"protocolVersion" => 1, "clientCapabilities" => %{}})
@@ -516,6 +517,41 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
         assert message =~ "Claude Code stopped before the session started"
         assert message =~ "your administrator has disabled"
 
+        send_request(bridge, 3, "session/prompt", %{
+          "sessionId" => "s",
+          "prompt" => [%{"type" => "text", "text" => "hi"}]
+        })
+
+        assert %{"error" => _} = receive_response(bridge, 3)
+      after
+        AdapterBridge.close(bridge)
+      end
+    end
+
+    test "session/new fails at the deadline when the CLI never confirms the start",
+         %{root: root} do
+      cli = Path.join(root, "claude")
+      # Answers `initialize` only, as a CLI that ignores `get_settings` would.
+      File.write!(cli, """
+      #!/bin/sh
+      while IFS= read -r line; do
+        id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+        case "$line" in
+          *'"subtype":"initialize"'*)
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\\n' "$id" ;;
+        esac
+      done
+      """)
+
+      File.chmod!(cli, 0o755)
+      bridge = start_bridge(root, cli, start_timeout: 200)
+
+      try do
+        send_request(bridge, 2, "session/new", %{"cwd" => root, "sessionId" => "s"})
+        assert %{"error" => %{"message" => message}} = receive_response(bridge, 2)
+        assert message =~ "did not confirm the session start in time"
+
+        # The session was closed, and the id can be used for a fresh start.
         send_request(bridge, 3, "session/prompt", %{
           "sessionId" => "s",
           "prompt" => [%{"type" => "text", "text" => "hi"}]
