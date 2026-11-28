@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: ZCode: a `session/send` that ZCode rejects no longer leaves the prompt marked active. ZCode 4 refuses an unavailable model on the send itself and sends no turn event afterwards, so every later `session/prompt` on that session was queued and never started. The rejected prompt now gets its error, and the next queued prompt starts.
+- Fix: Claude: a tool call whose input has a field of the wrong type (for example `Read` with a numeric `file_path`, or `MultiEdit` whose `edits` is not a list) no longer crashes the adapter. The unusable field is treated as absent and the raw input is still reported.
+- Fix: Claude: hook liveness heartbeats (Claude Code 2.1.323+) are no longer reported as `tool_call_update` for a tool call that was never announced.
+- Fix: Codex: a thread that reports the `priority` service tier, which is how Codex 0.166+ reports a configured `fast` tier, shows Fast mode as on.
+- Reviewed the reference adapters through claude-agent-acp `e28b50d` (0.113.0, Claude Code 2.1.331), codex-acp `68096e5` (2.12.1, Codex 0.172.0), pi-acp `41fb17a` (0.0.35) and ZCode `a4b4445` (4.0.0). Known limitation: on Codex 0.166 and later, a custom model provider (gateway authentication, `MODEL_PROVIDER`, or `model_provider` in `CODEX_CONFIG`) can fail the first prompt with `modelProviderMismatch`, because the provider is set per thread and not when the app-server starts. The default OpenAI and ChatGPT flows are not affected.
+
 ## 1.0.0-rc.5 — 2026-10-31
 
 - Require the coordinated ArborRPC 1.0.0-rc.4 candidate. Require ArborACP 1.0.0-rc.5 for the current core API.

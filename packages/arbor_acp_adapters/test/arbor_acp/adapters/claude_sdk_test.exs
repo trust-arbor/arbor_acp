@@ -92,6 +92,106 @@ defmodule Arbor.ACP.Adapters.ClaudeSDKTest do
     end
   end
 
+  describe "tool input written by the model" do
+    @malformed_inputs [
+      {"Read", %{"file_path" => 12_345, "offset" => "ten"}},
+      {"Read", %{"file_path" => %{"nested" => true}}},
+      {"Write", %{"file_path" => ["a"], "content" => 7}},
+      {"Edit", %{"file_path" => 1, "old_string" => 2, "new_string" => 3}},
+      {"MultiEdit", %{"file_path" => "/tmp/project/a.ex", "edits" => "not a list"}},
+      {"MultiEdit",
+       %{"file_path" => "/tmp/project/a.ex", "edits" => ["x", %{"old_string" => 1}]}},
+      {"MultiEdit",
+       %{"file_path" => false, "edits" => [%{"old_string" => "a", "new_string" => "b"}]}},
+      {"Bash", %{"command" => ["ls", "-la"]}},
+      {"Grep", %{"pattern" => 42}},
+      {"Glob", %{"pattern" => nil}},
+      {"WebFetch", %{"url" => %{}}},
+      {"WebSearch", %{"query" => 1.5}},
+      {"TodoWrite", %{"todos" => ["x", %{"content" => 9, "priority" => "urgent"}]}},
+      {"Agent", %{"description" => 1, "prompt" => %{}}},
+      {"Read", "not a map"},
+      {nil, nil}
+    ]
+
+    test "a field of the wrong type is treated as absent instead of raising" do
+      for {name, input} <- @malformed_inputs do
+        info = ToolInfo.from_use(name, input, "tool-1", "/tmp/project")
+
+        assert is_binary(info["title"]), "#{inspect(name)} #{inspect(input)}"
+        assert is_binary(info["kind"])
+
+        for location <- info["locations"] || [] do
+          assert is_binary(location["path"]) and is_integer(location["line"])
+        end
+
+        for content <- info["content"] || [] do
+          case content do
+            %{"type" => "diff"} ->
+              assert is_binary(content["path"]) and is_binary(content["newText"])
+
+            %{"type" => "content", "content" => %{"type" => "text", "text" => text}} ->
+              assert is_binary(text)
+
+            %{"type" => "terminal", "terminalId" => "tool-1"} ->
+              :ok
+          end
+        end
+      end
+    end
+
+    test "a malformed Read keeps its raw input and a usable title" do
+      assert %{"title" => "Read File", "kind" => "read", "rawInput" => %{"file_path" => 12_345}} =
+               ToolInfo.from_use("Read", %{"file_path" => 12_345}, "tool-1", "/tmp/project")
+    end
+
+    test "MultiEdit keeps the well-formed edits" do
+      input = %{
+        "file_path" => "/tmp/project/a.ex",
+        "edits" => [%{"old_string" => "a", "new_string" => "b"}, %{"old_string" => 1}, "junk"]
+      }
+
+      assert %{"content" => [%{"type" => "diff", "oldText" => "a", "newText" => "b"}]} =
+               ToolInfo.from_use("MultiEdit", input, "tool-1", "/tmp/project")
+    end
+
+    test "plan entries skip non-map todos and normalize priority" do
+      assert [%{"content" => "", "priority" => "medium", "status" => "pending"}] =
+               ToolInfo.plan_entries(%{
+                 "todos" => ["x", %{"content" => 9, "priority" => "urgent"}]
+               })
+    end
+  end
+
+  describe "tool_progress" do
+    test "a hook heartbeat is not reported as progress on a tool call", %{state: state} do
+      heartbeat = %{
+        "type" => "tool_progress",
+        "tool_use_id" => "hook-PreToolUse-toolu_01-heartbeat-0",
+        "tool_name" => "Bash",
+        "heartbeat" => true,
+        "elapsed_time_seconds" => 30
+      }
+
+      refute match?(
+               {:messages, [_ | _], _state},
+               ClaudeSDK.translate_inbound(Jason.encode!(heartbeat), state)
+             )
+
+      progress = %{
+        "type" => "tool_progress",
+        "tool_use_id" => "toolu_01",
+        "tool_name" => "Bash",
+        "elapsed_time_seconds" => 3
+      }
+
+      assert {:messages, [update], _state} =
+               ClaudeSDK.translate_inbound(Jason.encode!(progress), state)
+
+      assert update["params"]["update"]["toolCallId"] == "toolu_01"
+    end
+  end
+
   describe "capabilities/0" do
     test "advertises disk-backed session store operations" do
       capabilities = ClaudeSDK.capabilities()

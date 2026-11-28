@@ -148,8 +148,30 @@ defmodule Arbor.ACP.Adapters.ZCode.Mapper do
   defp handle_typed_response(:session_send, _entry, {:ok, _result}, state),
     do: {[], [], state}
 
-  defp handle_typed_response(:session_send, %{acp_id: acp_id}, {:error, error}, state) do
-    {[error_response(acp_id, error)], [], state}
+  # No turn event follows a rejected send (ZCode 4 refuses an unavailable model
+  # this way), so the prompt must be retired here or every later prompt on the
+  # session would queue behind it forever.
+  defp handle_typed_response(:session_send, %{acp_id: acp_id} = entry, {:error, error}, state) do
+    session_id = get_in(entry, [:meta, :session_id])
+
+    case Map.get(state.sessions, session_id) do
+      %{active_prompt_acp_id: ^acp_id} ->
+        state =
+          Sessions.update(state, session_id, fn session ->
+            session
+            |> Map.put(:accumulated_text, [])
+            |> Map.put(:accumulated_usage, nil)
+            |> Map.put(:turn_id, nil)
+            |> Map.put(:active_prompt_acp_id, nil)
+            |> Map.put(:prompt_activity, false)
+          end)
+
+        {queued_messages, writes, state} = start_next_queued_prompt(session_id, state)
+        {[error_response(acp_id, error) | queued_messages], writes, state}
+
+      _not_the_active_prompt ->
+        {[error_response(acp_id, error)], [], state}
+    end
   end
 
   defp handle_typed_response(:session_stop, _entry, _reply, state),

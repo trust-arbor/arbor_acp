@@ -252,28 +252,28 @@
       "adapter": "Arbor.ACP.Adapters.ClaudeSDK",
       "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
       "branch": "main",
-      "commit": "782e463ff418a6093e09cef3f3f5ce813f4ee270"
+      "commit": "e28b50d4f401dc9c3a4fdc8eda27e29989658ba8"
     },
     {
       "id": "codex-acp",
       "adapter": "Arbor.ACP.Adapters.Codex",
       "repository": "https://github.com/agentclientprotocol/codex-acp",
       "branch": "main",
-      "commit": "7524e9764834cd4ff94dd7155a28790cb8a99cb9"
+      "commit": "68096e5a80fb5705a86332edd0039d0afd68168c"
     },
     {
       "id": "pi-acp",
       "adapter": "Arbor.ACP.Adapters.Pi",
       "repository": "https://github.com/svkozak/pi-acp",
       "branch": "main",
-      "commit": "04d0a15d6bb42bb65cce5c9caedcdcb2cdcb6905"
+      "commit": "41fb17a54f4599a0ca4723887cce0f40aaea325a"
     },
     {
       "id": "zcode",
       "adapter": "Arbor.ACP.Adapters.ZCode",
       "repository": "https://github.com/zai-org/ZCode",
       "branch": "main",
-      "commit": "3c5b227649371507ddc4eb46ac5133afe6db1cab"
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
     }
   ],
   "interopAgents": [

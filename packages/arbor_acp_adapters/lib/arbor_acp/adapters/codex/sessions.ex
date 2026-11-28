@@ -48,7 +48,8 @@ defmodule Arbor.ACP.Adapters.Codex.Sessions do
         cwd: result["cwd"] || thread["cwd"],
         model: result["model"] || state.model,
         service_tier: result["serviceTier"],
-        fast_mode_enabled: result["serviceTier"] == "fast",
+        # Codex 0.166+ reports a configured `fast` tier as `priority`.
+        fast_mode_enabled: result["serviceTier"] in ["fast", "priority"],
         reasoning_effort:
           result["reasoningEffort"] || state.reasoning_effort || Config.default_reasoning_effort()
       })

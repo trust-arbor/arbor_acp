@@ -274,6 +274,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
     handle_system(event, maybe_set_session(state, event))
   end
 
+  # A slow hook (Claude Code 2.1.323+) reports liveness as tool_progress with
+  # `heartbeat: true` and a synthetic id ("hook-PreToolUse-toolu_...-heartbeat-0")
+  # that no tool_call announced. It is not progress on a tool call.
+  def reduce_message(%{"type" => "tool_progress", "heartbeat" => true}, state),
+    do: {[], [], state}
+
+  def reduce_message(%{"type" => "tool_progress", "tool_use_id" => id}, state)
+      when not is_binary(id),
+      do: {[], [], state}
+
   def reduce_message(%{"type" => "tool_progress"} = event, state) do
     update =
       %{

@@ -4,6 +4,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   alias Arbor.ACP.AdapterSupport.WorkspacePath
 
   # Pure Claude tool-use to ACP tool-call metadata conversion.
+  #
+  # Tool input is written by the model, so any field can be missing or of the
+  # wrong type (`{"file_path": 12345}`). A field that is not usable is treated
+  # as absent; this module must never raise on it.
 
   @tool_kinds %{
     "Read" => "read",
@@ -25,37 +29,38 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   @doc "Converts a Claude tool use into ACP tool-call fields."
   @spec from_use(String.t(), map(), String.t() | nil, String.t() | nil) :: map()
   def from_use(name, input, id, cwd) do
-    name = name || "tool"
-    input = input || %{}
+    name = if is_binary(name) and name != "", do: name, else: "tool"
+    fields = if is_map(input), do: input, else: %{}
 
     name
-    |> do_from_use(input, id, cwd)
+    |> do_from_use(fields, id, cwd)
     |> Map.put_new("kind", Map.get(@tool_kinds, name, "other"))
-    |> Map.put_new("rawInput", input)
+    |> Map.put_new("rawInput", input || %{})
     |> compact()
   end
 
   @doc "Converts Claude TodoWrite input into ACP plan entries."
   @spec plan_entries(map()) :: [map()]
   def plan_entries(%{"todos" => todos}) when is_list(todos) do
-    Enum.map(todos, fn todo ->
+    for todo <- todos, is_map(todo) do
       %{
-        "content" => todo["content"] || todo["text"] || todo["title"] || "",
-        "priority" => todo["priority"] || "medium",
+        "content" => string_field(todo, ["content", "text", "title"]) || "",
+        "priority" => plan_priority(todo["priority"]),
         "status" => plan_status(todo["status"])
       }
-    end)
+    end
   end
 
   def plan_entries(_), do: []
 
   defp do_from_use("Read", input, _id, cwd) do
-    path = input["file_path"] || input["path"]
+    path = string_field(input, ["file_path", "path"])
+    line = if is_integer(input["offset"]) and input["offset"] >= 0, do: input["offset"], else: 1
 
     %{
       "title" => "Read #{display_path(path, cwd)}#{format_line_suffix(input)}",
       "kind" => "read",
-      "locations" => if(path, do: [%{"path" => path, "line" => input["offset"] || 1}], else: [])
+      "locations" => if(path, do: [%{"path" => path, "line" => line}], else: [])
     }
   end
 
@@ -63,7 +68,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   # `file_content` for `content` (claude-agent-acp WRITE_CONTENT_KEYS). The
   # canonical key wins when several spellings are present.
   defp do_from_use("Write", input, _id, cwd) do
-    path = input["file_path"] || input["path"]
+    path = string_field(input, ["file_path", "path"])
     content = input["content"] || input["file_text"] || input["file_content"]
 
     %{
@@ -81,13 +86,13 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   end
 
   defp do_from_use("Edit", input, _id, cwd) do
-    path = input["file_path"] || input["path"]
+    path = string_field(input, ["file_path", "path"])
 
     %{
       "title" => "Edit #{display_path(path, cwd)}",
       "kind" => "edit",
       "content" =>
-        if(path && input["old_string"] && input["new_string"],
+        if(path && is_binary(input["old_string"]) && is_binary(input["new_string"]),
           do: [
             %{
               "type" => "diff",
@@ -103,27 +108,23 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   end
 
   defp do_from_use("MultiEdit", input, _id, cwd) do
-    path = input["file_path"] || input["path"]
-    edits = input["edits"] || []
+    path = string_field(input, ["file_path", "path"])
+    edits = if is_list(input["edits"]), do: input["edits"], else: []
 
     %{
       "title" => "Edit #{display_path(path, cwd)}",
       "kind" => "edit",
       "content" =>
-        Enum.map(edits, fn edit ->
-          %{
-            "type" => "diff",
-            "path" => path,
-            "oldText" => edit["old_string"],
-            "newText" => edit["new_string"]
-          }
-        end),
+        for %{"old_string" => old_text, "new_string" => new_text} <- edits,
+            path && is_binary(old_text) && is_binary(new_text) do
+          %{"type" => "diff", "path" => path, "oldText" => old_text, "newText" => new_text}
+        end,
       "locations" => if(path, do: [%{"path" => path, "line" => 1}], else: [])
     }
   end
 
   defp do_from_use("Bash", input, id, _cwd) do
-    command = input["command"] || ""
+    command = string_field(input, ["command"]) || ""
 
     %{
       "title" => if(command != "", do: truncate(command, 80), else: "Terminal"),
@@ -137,7 +138,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   end
 
   defp do_from_use("Grep", input, _id, _cwd) do
-    pattern = input["pattern"] || ""
+    pattern = string_field(input, ["pattern"]) || ""
 
     %{
       "title" => "Search: #{truncate(pattern, 60)}",
@@ -151,7 +152,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   end
 
   defp do_from_use("WebFetch", input, _id, _cwd) do
-    url = input["url"] || ""
+    url = string_field(input, ["url"]) || ""
     %{"title" => "Fetch: #{truncate(url, 80)}", "kind" => "fetch", "content" => text_content(url)}
   end
 
@@ -165,17 +166,27 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   end
 
   defp do_from_use(name, input, _id, _cwd) when name in ["Agent", "Task"] do
-    desc = input["description"] || input["prompt"] || "Task"
+    desc = string_field(input, ["description", "prompt"]) || "Task"
 
     %{
       "title" => truncate(desc, 80),
       "kind" => "think",
-      "content" => text_content(input["prompt"])
+      "content" => text_content(string_field(input, ["prompt"]))
     }
   end
 
   defp do_from_use(name, _input, _id, _cwd) do
     %{"title" => name, "kind" => Map.get(@tool_kinds, name, "other")}
+  end
+
+  # The first of `keys` holding a non-empty string, or nil.
+  defp string_field(map, keys) do
+    Enum.find_value(keys, fn key ->
+      case map[key] do
+        value when is_binary(value) and value != "" -> value
+        _missing_or_unusable -> nil
+      end
+    end)
   end
 
   defp text_content(nil), do: []
@@ -210,6 +221,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.ToolInfo do
   end
 
   defp format_line_suffix(_), do: ""
+
+  defp plan_priority(priority) when priority in ["high", "medium", "low"], do: priority
+  defp plan_priority(_priority), do: "medium"
 
   defp plan_status("completed"), do: "completed"
   defp plan_status("done"), do: "completed"

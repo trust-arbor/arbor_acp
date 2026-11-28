@@ -15,6 +15,21 @@ defmodule Arbor.ACP.Adapters.CodexTest do
     %{state: state}
   end
 
+  test "a thread reporting the fast or priority service tier has Fast mode on", %{state: state} do
+    for {tier, enabled?} <- [
+          {"fast", true},
+          {"priority", true},
+          {"flex", false},
+          {nil, false}
+        ] do
+      session =
+        Codex.Sessions.from_result("thread-1", %{"thread" => %{}, "serviceTier" => tier}, state)
+
+      assert session.fast_mode_enabled == enabled?, "serviceTier #{inspect(tier)}"
+      assert session.service_tier == tier
+    end
+  end
+
   describe "static adapter metadata" do
     test "returns codex app-server command" do
       assert {"codex", ["app-server"]} = Codex.command([])

@@ -351,6 +351,69 @@ defmodule Arbor.ACP.Adapters.ZCodeTest do
       assert PromptQueue.empty?(completed_state.prompt_queue)
     end
 
+    test "a rejected session/send retires the prompt and starts the next queued one",
+         %{state: state} do
+      first = %{
+        "method" => "session/prompt",
+        "id" => 1,
+        "params" => %{"sessionId" => "sess-1", "prompt" => "First message"}
+      }
+
+      assert {:ok, data, state} = ZCode.translate_outbound(first, state)
+      send_id = decode(data)["id"]
+      assert state.sessions["sess-1"].active_prompt_acp_id == 1
+
+      second = put_in(first, ["params", "prompt"], "Second message") |> Map.put("id", 2)
+      assert {:messages, _messages, state} = ZCode.translate_outbound(second, state)
+
+      # ZCode 4 refuses an unavailable model on the send itself; no turn event follows.
+      rejection =
+        Jason.encode!(%{
+          "jsonrpc" => "2.0",
+          "id" => send_id,
+          "error" => %{"code" => -32_031, "message" => "Model is not available"}
+        })
+
+      assert {:messages_and_write, messages, writes, state} =
+               ZCode.translate_inbound(rejection, state)
+
+      assert %{"error" => %{"code" => -32_031, "message" => "Model is not available"}} =
+               Enum.find(messages, &(&1["id"] == 1))
+
+      queued_request = writes |> IO.iodata_to_binary() |> decode()
+      assert queued_request["method"] == "session/send"
+      assert queued_request["params"]["content"] == "Second message"
+      assert state.sessions["sess-1"].active_prompt_acp_id == 2
+      assert PromptQueue.empty?(state.prompt_queue)
+    end
+
+    test "a rejected session/send with nothing queued leaves the session idle",
+         %{state: state} do
+      prompt = %{
+        "method" => "session/prompt",
+        "id" => 1,
+        "params" => %{"sessionId" => "sess-1", "prompt" => "Hello"}
+      }
+
+      assert {:ok, data, state} = ZCode.translate_outbound(prompt, state)
+
+      rejection =
+        Jason.encode!(%{
+          "jsonrpc" => "2.0",
+          "id" => decode(data)["id"],
+          "error" => %{"code" => -32_031, "message" => "Model is not available"}
+        })
+
+      assert {:messages, [%{"id" => 1, "error" => %{"code" => -32_031}}], state} =
+               ZCode.translate_inbound(rejection, state)
+
+      assert state.sessions["sess-1"].active_prompt_acp_id == nil
+
+      retry = Map.put(prompt, "id", 2)
+      assert {:ok, data, _state} = ZCode.translate_outbound(retry, state)
+      assert decode(data)["method"] == "session/send"
+    end
+
     test "session/cancel sends session/stop", %{state: state} do
       state = ZCode.Sessions.put(state, "sess-1", ZCode.Sessions.empty("sess-1", state))
 
