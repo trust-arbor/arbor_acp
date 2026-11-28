@@ -24,21 +24,31 @@ const results = {
   lifecycle: [],
 };
 
-class EverythingClient {
-  async requestPermission(params) {
-    results.clientRequests.push("session/request_permission");
-    const option =
-      params.options.find((item) => item.kind === "allow_once") ?? params.options[0];
+const { methods } = acp;
 
-    return {
-      outcome: {
-        outcome: option ? "selected" : "cancelled",
-        optionId: option?.optionId,
-      },
-    };
-  }
+function record(method, response) {
+  return (context) => {
+    results.clientRequests.push(method);
+    return typeof response === "function" ? response(context) : response;
+  };
+}
 
-  async sessionUpdate(params) {
+const app = acp
+  .client({ name: "ts-acp-everything-client" })
+  .onRequest(
+    methods.client.session.requestPermission,
+    record(methods.client.session.requestPermission, ({ params }) => {
+      const option =
+        params.options.find((item) => item.kind === "allow_once") ?? params.options[0];
+
+      return {
+        outcome: option
+          ? { outcome: "selected", optionId: option.optionId }
+          : { outcome: "cancelled" },
+      };
+    }),
+  )
+  .onNotification(methods.client.session.update, ({ params }) => {
     results.updates.push(params.update.sessionUpdate);
 
     if (
@@ -47,47 +57,32 @@ class EverythingClient {
     ) {
       results.text += params.update.content.text;
     }
-  }
-
-  async readTextFile(params) {
-    results.clientRequests.push("fs/read_text_file");
-    return { content: `mock file content for ${params.path}` };
-  }
-
-  async writeTextFile(_params) {
-    results.clientRequests.push("fs/write_text_file");
-    return {};
-  }
-
-  async createTerminal(_params) {
-    results.clientRequests.push("terminal/create");
-    return { terminalId: "term_ts_everything" };
-  }
-
-  async terminalOutput(_params) {
-    results.clientRequests.push("terminal/output");
-    return {
+  })
+  .onRequest(
+    methods.client.fs.readTextFile,
+    record(methods.client.fs.readTextFile, ({ params }) => ({
+      content: `mock file content for ${params.path}`,
+    })),
+  )
+  .onRequest(methods.client.fs.writeTextFile, record(methods.client.fs.writeTextFile, {}))
+  .onRequest(
+    methods.client.terminal.create,
+    record(methods.client.terminal.create, { terminalId: "term_ts_everything" }),
+  )
+  .onRequest(
+    methods.client.terminal.output,
+    record(methods.client.terminal.output, {
       output: "terminal output from TypeScript client",
       truncated: false,
       exitStatus: { exitCode: 0 },
-    };
-  }
-
-  async waitForTerminalExit(_params) {
-    results.clientRequests.push("terminal/wait_for_exit");
-    return { exitCode: 0 };
-  }
-
-  async killTerminal(_params) {
-    results.clientRequests.push("terminal/kill");
-    return {};
-  }
-
-  async releaseTerminal(_params) {
-    results.clientRequests.push("terminal/release");
-    return {};
-  }
-}
+    }),
+  )
+  .onRequest(
+    methods.client.terminal.waitForExit,
+    record(methods.client.terminal.waitForExit, { exitCode: 0 }),
+  )
+  .onRequest(methods.client.terminal.kill, record(methods.client.terminal.kill, {}))
+  .onRequest(methods.client.terminal.release, record(methods.client.terminal.release, {}));
 
 const agentProcess = spawn(agentCommand, agentArgs, {
   stdio: ["pipe", "pipe", "pipe"],
@@ -97,13 +92,15 @@ agentProcess.stderr.on("data", (chunk) => {
   process.stderr.write(chunk);
 });
 
-const input = Writable.toWeb(agentProcess.stdin);
-const output = Readable.toWeb(agentProcess.stdout);
-const stream = acp.ndJsonStream(input, output);
-const connection = new acp.ClientSideConnection((_agent) => new EverythingClient(), stream);
+const stream = acp.ndJsonStream(
+  Writable.toWeb(agentProcess.stdin),
+  Readable.toWeb(agentProcess.stdout),
+);
+const connection = app.connect(stream);
+const agent = connection.agent;
 
 try {
-  const initResult = await connection.initialize({
+  const initResult = await agent.request(methods.agent.initialize, {
     protocolVersion: acp.PROTOCOL_VERSION,
     clientInfo: { name: "ts-acp-everything-client", version: "1.0.0" },
     clientCapabilities: {
@@ -126,10 +123,10 @@ try {
   results.protocolVersion = initResult.protocolVersion;
   results.lifecycle.push("initialize");
 
-  await connection.authenticate({ methodId: "agent" });
+  await agent.request(methods.agent.authenticate, { methodId: "agent" });
   results.lifecycle.push("authenticate");
 
-  const sessionResult = await connection.newSession({
+  const sessionResult = await agent.request(methods.agent.session.new, {
     cwd: process.cwd(),
     mcpServers: [],
   });
@@ -142,31 +139,31 @@ try {
       ?.currentValue ?? null;
   results.lifecycle.push("session/new");
 
-  await connection.loadSession({
+  await agent.request(methods.agent.session.load, {
     sessionId: sessionResult.sessionId,
     cwd: process.cwd(),
     mcpServers: [],
   });
   results.lifecycle.push("session/load");
 
-  await connection.resumeSession({
+  await agent.request(methods.agent.session.resume, {
     sessionId: sessionResult.sessionId,
     cwd: process.cwd(),
     mcpServers: [],
   });
   results.lifecycle.push("session/resume");
 
-  const listResult = await connection.listSessions({ cwd: process.cwd() });
+  const listResult = await agent.request(methods.agent.session.list, { cwd: process.cwd() });
   results.sessions = listResult.sessions?.map((session) => session.sessionId) ?? [];
   results.lifecycle.push("session/list");
 
-  await connection.setSessionMode({
+  await agent.request(methods.agent.session.setMode, {
     sessionId: sessionResult.sessionId,
     modeId: "plan",
   });
   results.lifecycle.push("session/set_mode");
 
-  const configResult = await connection.setSessionConfigOption({
+  const configResult = await agent.request(methods.agent.session.setConfigOption, {
     sessionId: sessionResult.sessionId,
     configId: "model",
     value: "deep",
@@ -175,7 +172,7 @@ try {
     configResult.configOptions?.find((option) => option.id === "model")
       ?.currentValue ?? null;
 
-  const booleanConfigResult = await connection.setSessionConfigOption({
+  const booleanConfigResult = await agent.request(methods.agent.session.setConfigOption, {
     sessionId: sessionResult.sessionId,
     configId: "auto_retry",
     type: "boolean",
@@ -186,7 +183,7 @@ try {
       ?.currentValue ?? null;
   results.lifecycle.push("session/set_config_option");
 
-  const promptResult = await connection.prompt({
+  const promptResult = await agent.request(methods.agent.session.prompt, {
     sessionId: sessionResult.sessionId,
     prompt: [
       { type: "text", text: "hello from TypeScript everything client" },
@@ -218,23 +215,23 @@ try {
   results.stopReason = promptResult.stopReason;
   results.lifecycle.push("session/prompt");
 
-  const cancelPrompt = connection.prompt({
+  const cancelPrompt = agent.request(methods.agent.session.prompt, {
     sessionId: sessionResult.sessionId,
     prompt: [{ type: "text", text: "cancel-me" }],
   });
   await new Promise((resolve) => setTimeout(resolve, 25));
-  await connection.cancel({ sessionId: sessionResult.sessionId });
+  await agent.notify(methods.agent.session.cancel, { sessionId: sessionResult.sessionId });
   const cancelResult = await cancelPrompt;
   results.cancelStopReason = cancelResult.stopReason;
   results.lifecycle.push("session/cancel");
 
-  await connection.closeSession({ sessionId: sessionResult.sessionId });
+  await agent.request(methods.agent.session.close, { sessionId: sessionResult.sessionId });
   results.lifecycle.push("session/close");
 
-  await connection.deleteSession({ sessionId: sessionResult.sessionId });
+  await agent.request(methods.agent.session.delete, { sessionId: sessionResult.sessionId });
   results.lifecycle.push("session/delete");
 
-  await connection.logout({});
+  await agent.request(methods.agent.logout, {});
   results.lifecycle.push("logout");
 
   const expectedUpdates = [

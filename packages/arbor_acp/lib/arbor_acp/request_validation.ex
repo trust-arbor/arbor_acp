@@ -264,7 +264,7 @@ defmodule Arbor.ACP.RequestValidation do
 
   Most update kinds are returned unchanged or rejected. For the opt-in
   `notice`, `compaction_update` and `compaction_summary_chunk` kinds the result
-  matches the ACP SDK 1.9.0 v1 deserializer: an invalid optional value
+  matches the ACP SDK 2.12.0 v1 deserializer: an invalid optional value
   (including the notification's own `_meta`) is removed instead of rejecting
   the update, and invalid summary items are skipped. Missing or invalid
   required fields still reject the update.
@@ -519,7 +519,7 @@ defmodule Arbor.ACP.RequestValidation do
   defp valid_session_update?(_update), do: false
 
   # `notice`, `compaction_update` and `compaction_summary_chunk` mirror the ACP
-  # SDK 1.9.0 v1 deserializer (zSessionNotification), which the schema marks
+  # SDK 2.12.0 v1 deserializer (zSessionNotification), which the schema marks
   # with x-deserialize-default-on-error / x-deserialize-skip-invalid-items.
   # Required fields must be valid. Severity and status are open string unions,
   # and only the notice title has a minimum length. An invalid optional value is
@@ -591,8 +591,8 @@ defmodule Arbor.ACP.RequestValidation do
      |> drop_invalid("description", &is_binary/1)
      |> drop_invalid("mimeType", &is_binary/1)
      |> drop_invalid("title", &is_binary/1)
-     # The schema says int64, but the SDK accepts and delivers any number.
-     |> drop_invalid("size", &is_number/1)
+     # The SDK's wideInt: any integral JSON number, with no 64-bit bound.
+     |> drop_invalid("size", &integral_number?/1)
      |> salvage_block_common()}
   end
 
@@ -854,6 +854,10 @@ defmodule Arbor.ACP.RequestValidation do
   end
 
   defp uint?(value, maximum), do: is_integer(value) and value >= 0 and value <= maximum
+
+  defp integral_number?(value) when is_integer(value), do: true
+  defp integral_number?(value) when is_float(value), do: Float.floor(value) == value
+  defp integral_number?(_value), do: false
 
   defp validate_set_config_option(
          %{

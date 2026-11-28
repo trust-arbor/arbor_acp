@@ -4,56 +4,45 @@ import * as acp from "@agentclientprotocol/sdk";
 import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
 
-class TestAgent {
-  constructor(connection) {
-    this.connection = connection;
-    this.sessions = new Map();
-  }
+const { methods } = acp;
+const sessions = new Map();
 
-  async initialize(_params) {
-    return {
-      protocolVersion: acp.PROTOCOL_VERSION,
-      agentCapabilities: {
-        loadSession: false,
-        sessionCapabilities: {
-          list: true,
-          close: true,
-        },
+const app = acp
+  .agent({ name: "ts-acp-test-agent" })
+  .onRequest(methods.agent.initialize, () => ({
+    protocolVersion: acp.PROTOCOL_VERSION,
+    agentCapabilities: {
+      loadSession: false,
+      sessionCapabilities: {
+        list: {},
+        close: {},
       },
-    };
-  }
-
-  async newSession(params) {
+    },
+  }))
+  .onRequest(methods.agent.session.new, ({ params }) => {
     const sessionId = `sess_ts_${randomUUID()}`;
-    this.sessions.set(sessionId, { cwd: params.cwd ?? null });
+    sessions.set(sessionId, { cwd: params.cwd ?? null });
     return { sessionId };
-  }
-
-  async listSessions(_params) {
-    return {
-      sessions: Array.from(this.sessions.keys()).map((sessionId) => ({
-        sessionId,
-        name: "TypeScript ACP interop session",
-      })),
-    };
-  }
-
-  async closeSession(params) {
-    this.sessions.delete(params.sessionId);
+  })
+  .onRequest(methods.agent.session.list, () => ({
+    sessions: Array.from(sessions.entries()).map(([sessionId, session]) => ({
+      sessionId,
+      cwd: session.cwd,
+      title: "TypeScript ACP interop session",
+    })),
+  }))
+  .onRequest(methods.agent.session.close, ({ params }) => {
+    sessions.delete(params.sessionId);
     return {};
-  }
-
-  async authenticate(_params) {
-    return {};
-  }
-
-  async prompt(params) {
+  })
+  .onRequest(methods.agent.authenticate, () => ({}))
+  .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const text = params.prompt
       .filter((block) => block.type === "text")
       .map((block) => block.text)
       .join("");
 
-    await this.connection.sessionUpdate({
+    await client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
       update: {
         sessionUpdate: "agent_message_chunk",
@@ -61,7 +50,7 @@ class TestAgent {
       },
     });
 
-    await this.connection.sessionUpdate({
+    await client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
       update: {
         sessionUpdate: "agent_message_chunk",
@@ -70,15 +59,10 @@ class TestAgent {
     });
 
     return { stopReason: "end_turn" };
-  }
+  })
+  .onNotification(methods.agent.session.cancel, () => {});
 
-  async cancel(_params) {
-    return;
-  }
-}
+const output = Writable.toWeb(process.stdout);
+const input = Readable.toWeb(process.stdin);
 
-const input = Writable.toWeb(process.stdout);
-const output = Readable.toWeb(process.stdin);
-const stream = acp.ndJsonStream(input, output);
-
-new acp.AgentSideConnection((connection) => new TestAgent(connection), stream);
+app.connect(acp.ndJsonStream(output, input));

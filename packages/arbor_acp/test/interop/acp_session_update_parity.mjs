@@ -1,5 +1,5 @@
-// Feeds raw session/update frames to the official SDK's v1 ClientSideConnection
-// and reports what its deserializer delivers to Client.sessionUpdate, so the
+// Feeds raw session/update frames to the official SDK's v1 client app
+// and reports what its deserializer delivers to its session/update handler, so the
 // interop suite can compare ArborACP's normalization with the SDK's tolerance.
 //
 // Usage: node acp_session_update_parity.mjs <fixtures.json>
@@ -28,27 +28,25 @@ const marker = new Promise((resolve) => {
   markerSeen = resolve;
 });
 
-class RecordingClient {
-  async sessionUpdate(params) {
+const app = acp
+  .client({ name: "ts-acp-parity-client" })
+  .onNotification(acp.methods.client.session.update, ({ params }) => {
     const { sessionId, ...rest } = params;
     if (sessionId === "marker") {
       markerSeen();
     } else {
       delivered.set(sessionId, rest);
     }
-  }
-
-  async requestPermission() {
-    return { outcome: { outcome: "cancelled" } };
-  }
-}
+  })
+  .onRequest(acp.methods.client.session.requestPermission, () => ({
+    outcome: { outcome: "cancelled" },
+  }));
 
 const agentToClient = new TransformStream();
 const clientToAgent = new TransformStream();
 clientToAgent.readable.pipeTo(new WritableStream()).catch(() => {});
 
-const stream = acp.ndJsonStream(clientToAgent.writable, agentToClient.readable);
-new acp.ClientSideConnection(() => new RecordingClient(), stream);
+app.connect(acp.ndJsonStream(clientToAgent.writable, agentToClient.readable));
 
 const writer = agentToClient.writable.getWriter();
 const encoder = new TextEncoder();

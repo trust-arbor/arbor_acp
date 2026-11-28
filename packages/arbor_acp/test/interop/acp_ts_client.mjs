@@ -22,20 +22,21 @@ const results = {
   text: "",
 };
 
-class TestClient {
-  async requestPermission(params) {
+const { methods } = acp;
+
+const app = acp
+  .client({ name: "ts-acp-test-client" })
+  .onRequest(methods.client.session.requestPermission, ({ params }) => {
     const option =
       params.options.find((item) => item.kind === "allow_once") ?? params.options[0];
 
     return {
-      outcome: {
-        outcome: option ? "selected" : "cancelled",
-        optionId: option?.optionId,
-      },
+      outcome: option
+        ? { outcome: "selected", optionId: option.optionId }
+        : { outcome: "cancelled" },
     };
-  }
-
-  async sessionUpdate(params) {
+  })
+  .onNotification(methods.client.session.update, ({ params }) => {
     results.updates.push(params.update.sessionUpdate);
 
     if (
@@ -44,16 +45,9 @@ class TestClient {
     ) {
       results.text += params.update.content.text;
     }
-  }
-
-  async readTextFile(_params) {
-    return { content: "mock file content" };
-  }
-
-  async writeTextFile(_params) {
-    return {};
-  }
-}
+  })
+  .onRequest(methods.client.fs.readTextFile, () => ({ content: "mock file content" }))
+  .onRequest(methods.client.fs.writeTextFile, () => ({}));
 
 const agentProcess = spawn(agentCommand, agentArgs, {
   stdio: ["pipe", "pipe", "pipe"],
@@ -63,13 +57,15 @@ agentProcess.stderr.on("data", (chunk) => {
   process.stderr.write(chunk);
 });
 
-const input = Writable.toWeb(agentProcess.stdin);
-const output = Readable.toWeb(agentProcess.stdout);
-const stream = acp.ndJsonStream(input, output);
-const connection = new acp.ClientSideConnection((_agent) => new TestClient(), stream);
+const stream = acp.ndJsonStream(
+  Writable.toWeb(agentProcess.stdin),
+  Readable.toWeb(agentProcess.stdout),
+);
+const connection = app.connect(stream);
+const agent = connection.agent;
 
 try {
-  const initResult = await connection.initialize({
+  const initResult = await agent.request(methods.agent.initialize, {
     protocolVersion: acp.PROTOCOL_VERSION,
     clientInfo: { name: "ts-acp-test-client", version: "1.0.0" },
     clientCapabilities: {
@@ -83,22 +79,22 @@ try {
   results.connected = true;
   results.protocolVersion = initResult.protocolVersion;
 
-  const sessionResult = await connection.newSession({
+  const sessionResult = await agent.request(methods.agent.session.new, {
     cwd: process.cwd(),
     mcpServers: [],
   });
   results.sessionId = sessionResult.sessionId;
 
-  const listResult = await connection.listSessions({ cwd: process.cwd() });
+  const listResult = await agent.request(methods.agent.session.list, { cwd: process.cwd() });
   results.sessions = listResult.sessions?.map((session) => session.sessionId) ?? [];
 
-  const promptResult = await connection.prompt({
+  const promptResult = await agent.request(methods.agent.session.prompt, {
     sessionId: sessionResult.sessionId,
     prompt: [{ type: "text", text: "hello from TypeScript client" }],
   });
   results.stopReason = promptResult.stopReason;
 
-  await connection.closeSession({ sessionId: sessionResult.sessionId });
+  await agent.request(methods.agent.session.close, { sessionId: sessionResult.sessionId });
 
   results.success =
     results.connected &&

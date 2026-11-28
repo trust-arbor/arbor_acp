@@ -1,6 +1,7 @@
-// Validates ArborACP MCP-over-ACP frames against the ACP SDK 1.9 v1 zod
-// schemas. The SDK's v1 connection classes do not implement this transport,
-// and its draft-v2 connection API speaks protocol version 2 only. ArborACP
+// Validates ArborACP MCP-over-ACP frames against the ACP SDK 2.12 unstable v1
+// zod schemas (MCP-over-ACP is not in the stable v1 schema). The SDK's v1 apps
+// do not implement this transport, and its draft-v2 API speaks protocol
+// version 2 only. ArborACP
 // speaks protocol version 1, so this checks the encoded JSON instead of
 // opening a live draft-v2 connection. The v1 and draft-v2 wire shapes match;
 // the v2 capability object does not, and this script does not accept it.
@@ -19,8 +20,8 @@ import {
   zMessageMcpNotification,
   zMessageMcpRequest,
   zMessageMcpResponse,
-} from "./node_modules/@agentclientprotocol/sdk/dist/schema/zod.gen.js";
-import { zMcpCapabilities as zMcpCapabilitiesV2 } from "./node_modules/@agentclientprotocol/sdk/dist/v2/schema/zod.gen.js";
+} from "./node_modules/@agentclientprotocol/sdk/dist/v1/unstable/schema/zod.gen.js";
+import { zMcpCapabilities as zMcpCapabilitiesV2 } from "./node_modules/@agentclientprotocol/sdk/dist/v2/unstable/schema/zod.gen.js";
 
 const source = process.argv[2];
 if (!source) {

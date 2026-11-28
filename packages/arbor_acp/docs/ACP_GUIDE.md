@@ -236,7 +236,7 @@ configuration from a user or remote client.
 
 ## MCP-over-ACP (UNSTABLE)
 
-The ACP SDK 1.9 v1 schema defines an unstable `type: "acp"` transport that
+The ACP v1 schema (unstable additions, checked against SDK 2.12.0) defines an unstable `type: "acp"` transport that
 carries MCP on the ACP connection. It is not part of the stable ACP spec and
 may change. `stdio`, `http`, and `sse` descriptors stay opaque session
 configuration. ArborACP does not install or start those servers.

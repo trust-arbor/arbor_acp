@@ -9,7 +9,11 @@ const packagePath = new URL(
   import.meta.url,
 );
 const v1SchemaPath = new URL(
-  "./node_modules/@agentclientprotocol/sdk/schema/schema.json",
+  "./node_modules/@agentclientprotocol/sdk/schema/v1/schema.json",
+  import.meta.url,
+);
+const v1UnstableSchemaPath = new URL(
+  "./node_modules/@agentclientprotocol/sdk/schema/v1/schema.unstable.json",
   import.meta.url,
 );
 const v2SchemaPath = new URL(
@@ -18,15 +22,18 @@ const v2SchemaPath = new URL(
 );
 const baselinePath = new URL("./acp_v2_contract.json", import.meta.url);
 
-const [packageJson, v1SchemaText, v2SchemaText, baseline] = await Promise.all([
+const [packageJson, v1SchemaText, v1UnstableSchemaText, v2SchemaText, baseline] = await Promise.all([
   readJson(packagePath),
   readFile(v1SchemaPath, "utf8"),
+  readFile(v1UnstableSchemaPath, "utf8"),
   readFile(v2SchemaPath, "utf8"),
   readJson(baselinePath),
 ]);
 const v1Defs = JSON.parse(v1SchemaText).$defs;
 const v2Defs = JSON.parse(v2SchemaText).$defs;
+const v1UnstableDefs = JSON.parse(v1UnstableSchemaText).$defs;
 const v1SchemaSha256 = sha256(v1SchemaText);
+const v1UnstableSchemaSha256 = sha256(v1UnstableSchemaText);
 const v2SchemaSha256 = sha256(v2SchemaText);
 
 // These are the draft decisions that influence ExMCP's versioned architecture.
@@ -40,7 +47,8 @@ assert.equal(v2.methods.agent.session.close, "session/close");
 assert.equal(v2.methods.client.session.update, "session/update");
 assert.equal(v2.methods.protocol.cancelRequest, "$/cancel_request");
 assert.equal(typeof v2.agentProtocolRouter, "function");
-assert.equal(typeof v2.batchRequest, "function");
+// SDK 2.x removed the draft batch API: ACP does not use JSON-RPC batches.
+assert.equal(v2.batchRequest, undefined);
 
 assert.ok(v1Defs, "v1 schema must contain $defs");
 assert.ok(v2Defs, "v2 schema must contain $defs");
@@ -80,7 +88,12 @@ for (const defs of [v1Defs, v2Defs]) {
 if (process.argv.includes("--print-baseline")) {
   process.stdout.write(
     JSON.stringify(
-      { reviewedSdkVersion: packageJson.version, v1SchemaSha256, v2SchemaSha256 },
+      {
+        reviewedSdkVersion: packageJson.version,
+        v1SchemaSha256,
+        v1UnstableSchemaSha256,
+        v2SchemaSha256,
+      },
       null,
       2,
     ) + "\n",
@@ -94,6 +107,11 @@ assert.equal(
   `ACP SDK ${packageJson.version} has not been reviewed; inspect both schemas and run this probe with --print-baseline after accepting the new contract`,
 );
 assert.equal(v1SchemaSha256, baseline.v1SchemaSha256, schemaDriftMessage("v1"));
+assert.equal(
+  v1UnstableSchemaSha256,
+  baseline.v1UnstableSchemaSha256,
+  schemaDriftMessage("v1 unstable"),
+);
 assert.equal(v2SchemaSha256, baseline.v2SchemaSha256, schemaDriftMessage("v2 draft"));
 
 process.stdout.write(
@@ -102,6 +120,7 @@ process.stdout.write(
     installedSdkVersion: packageJson.version,
     reviewedSdkVersion: baseline.reviewedSdkVersion,
     v1SchemaSha256,
+    v1UnstableSchemaSha256,
     v2SchemaSha256,
   }) + "\n",
 );

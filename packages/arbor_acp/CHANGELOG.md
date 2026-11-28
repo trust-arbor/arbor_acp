@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Track ACP TypeScript SDK 2.12.0 (was 1.9.0) as the reviewed interoperability baseline. No change to the ACP v1 wire behaviour was needed. In opt-in `compaction_update` and `compaction_summary_chunk` updates, a `resource_link` whose `size` is not a whole number now has that field removed, as the SDK does; previously any number was kept.
+
 ## 1.0.0-rc.5 — 2026-10-31
 
 - Require the coordinated ArborRPC 1.0.0-rc.4 candidate.

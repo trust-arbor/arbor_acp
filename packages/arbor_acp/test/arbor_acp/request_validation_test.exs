@@ -113,7 +113,7 @@ defmodule Arbor.ACP.RequestValidationTest do
     assert {:error, :invalid_params} = RequestValidation.validate_session_update(%{})
   end
 
-  describe "opt-in notice and compaction updates (ACP SDK 1.9.0 v1 schema)" do
+  describe "opt-in notice and compaction updates (ACP SDK 2.12.0 v1 schema)" do
     test "accept every schema-valid shape, including open severity and status strings" do
       text = %{"type" => "text", "text" => "Kept the failing test names"}
 
@@ -361,7 +361,7 @@ defmodule Arbor.ACP.RequestValidationTest do
              "resource" => %{"uri" => "file:///r", "text" => "body"}
            }
          }},
-        # The SDK delivers any numeric size, although the schema says int64.
+        # The SDK drops a fractional size and keeps any integral one, however large.
         {%{
            "sessionUpdate" => "compaction_summary_chunk",
            "compactionId" => "c-1",
@@ -375,11 +375,26 @@ defmodule Arbor.ACP.RequestValidationTest do
          %{
            "sessionUpdate" => "compaction_summary_chunk",
            "compactionId" => "c-1",
+           "content" => %{"type" => "resource_link", "name" => "n", "uri" => "file:///n"}
+         }},
+        {%{
+           "sessionUpdate" => "compaction_summary_chunk",
+           "compactionId" => "c-1",
            "content" => %{
              "type" => "resource_link",
              "name" => "n",
              "uri" => "file:///n",
-             "size" => 1.5
+             "size" => 36_893_488_147_419_103_232
+           }
+         },
+         %{
+           "sessionUpdate" => "compaction_summary_chunk",
+           "compactionId" => "c-1",
+           "content" => %{
+             "type" => "resource_link",
+             "name" => "n",
+             "uri" => "file:///n",
+             "size" => 36_893_488_147_419_103_232
            }
          }}
       ]

@@ -30,8 +30,7 @@ defmodule Arbor.ACP.Integration.ACPInteropTest do
   @session_update_parity_script Path.join(@interop_dir, "acp_session_update_parity.mjs")
   @node_modules Path.join(@interop_dir, "node_modules")
   @acp_sdk_package Path.join(@node_modules, "@agentclientprotocol/sdk/package.json")
-  @dual_version_agent_path "@agentclientprotocol/sdk/dist/examples/dual-version-agent.js"
-  @ts_dual_version_agent_script Path.join(@node_modules, @dual_version_agent_path)
+  @ts_dual_version_agent_script Path.join(@interop_dir, "acp_dual_version_agent.mjs")
 
   defmodule EverythingClientHandler do
     @behaviour Arbor.ACP.Client.Handler
@@ -393,7 +392,7 @@ defmodule Arbor.ACP.Integration.ACPInteropTest do
   end
 
   describe "opt-in session update deserialization parity" do
-    # Each fixture goes through the official SDK's v1 ClientSideConnection and
+    # Each fixture goes through the official SDK's v1 client app and
     # through RequestValidation.normalize_session_update/1. Both must make the
     # same accept/reject decision and, when they accept, deliver the same
     # params. Fixtures avoid unknown keys, which the SDK strips and ArborACP
@@ -567,7 +566,7 @@ defmodule Arbor.ACP.Integration.ACPInteropTest do
             "type" => "resource",
             "resource" => %{"uri" => "file:///tb", "text" => "t", "blob" => 5}
           },
-          # The schema says int64, but the SDK delivers any number.
+          # The SDK drops a fractional size but keeps a negative integral one.
           %{"type" => "resource_link", "name" => "half", "uri" => "file:///h", "size" => 1.5},
           %{"type" => "resource_link", "name" => "negative", "uri" => "file:///n", "size" => -3}
         ]
@@ -675,7 +674,7 @@ defmodule Arbor.ACP.Integration.ACPInteropTest do
     ]
 
     @tag :tmp_dir
-    test "ArborACP accepts, rejects and salvages exactly as the SDK 1.9.0 client does",
+    test "ArborACP accepts, rejects and salvages exactly as the SDK 2.12.0 client does",
          %{tmp_dir: tmp_dir} = context do
       skip_without_node(context)
 
@@ -737,7 +736,7 @@ defmodule Arbor.ACP.Integration.ACPInteropTest do
       assert Jason.decode!(String.trim(output))["ok"] == true
     end
 
-    test "v1 client selects the v1 surface of the official dual-version agent", context do
+    test "v1 client selects the v1 surface of a dual-version SDK agent", context do
       skip_without_node(context)
 
       {:ok, client} =

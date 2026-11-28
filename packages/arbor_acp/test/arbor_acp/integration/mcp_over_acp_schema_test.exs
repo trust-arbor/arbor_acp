@@ -1,6 +1,6 @@
 defmodule Arbor.ACP.Integration.McpOverAcpSchemaTest do
   @moduledoc """
-  Checks ArborACP MCP-over-ACP JSON against the ACP SDK 1.9 v1 zod schemas.
+  Checks ArborACP MCP-over-ACP JSON against the ACP SDK 2.12 unstable v1 zod schemas.
 
   A live draft-v2 connection is not used. That API speaks protocol version 2,
   and ArborACP speaks protocol version 1. The v1 connection classes do not
@@ -25,7 +25,7 @@ defmodule Arbor.ACP.Integration.McpOverAcpSchemaTest do
   @script Path.join(@interop_dir, "mcp_over_acp_schema.mjs")
   @sdk_package Path.join(@interop_dir, "node_modules/@agentclientprotocol/sdk/package.json")
 
-  test "encoded frames match the sdk 1.9 v1 zod schemas" do
+  test "encoded frames match the sdk 2.12 unstable v1 zod schemas" do
     node = System.find_executable("node") || flunk("Node.js is required for the MCP schema check")
     unless File.exists?(@sdk_package), do: flunk("Install the pinned ACP SDK in test/interop")
 

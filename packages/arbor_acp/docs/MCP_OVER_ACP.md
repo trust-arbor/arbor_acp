@@ -1,9 +1,12 @@
 # MCP-over-ACP
 
-**UNSTABLE.** This follows the ACP SDK 1.9.0 v1 schema (`McpServerAcp`,
+**UNSTABLE.** This follows the ACP SDK 2.12.0 unstable v1 schema (`McpServerAcp`,
 `MessageMcpRequest`, `MessageMcpNotification`, `MessageMcpResponse`,
-`McpRequestId`, `McpError`, `mcpCapabilities.acp`). Those shapes are unchanged
-since SDK 1.8 and are marked unstable: they are not part of the stable ACP spec
+`McpRequestId`, `McpError`, `mcpCapabilities.acp`). SDK 2.x moved them out of
+the default v1 schema into `schema/v1/schema.unstable.json` and added optional
+`sessionId` and `toolCallId` attribution to `mcp/message` requests, which
+ArborACP does not send. The shapes are otherwise unchanged since SDK 1.8 and
+are marked unstable: they are not part of the stable ACP spec
 and may change. `mcp/connect`, `mcp/disconnect`, and connection ids were removed
 in SDK 1.8 and are not implemented.
 
@@ -280,12 +283,11 @@ no response channel.
 
 ## What this does not do
 
-The v1 TypeScript connection classes do not implement MCP-over-ACP. The SDK's
-draft-v2 connection API does, and only speaks protocol version 2. ArborACP
+The SDK's v1 apps do not implement MCP-over-ACP. Its draft-v2 API does, and only speaks protocol version 2. ArborACP
 speaks protocol 1 and answers a version-2 initialize by negotiating down to 1,
 so a live draft-v2 handshake cannot exercise this binding. The wire shapes are
-the same in both schemas. Tests check encoded messages against the SDK 1.9.0
-v1 `schema.json` zod schemas (`zMcpServerAcp`, `zMessageMcpRequest`,
+the same in both schemas. Tests check encoded messages against the SDK 2.12.0
+unstable v1 zod schemas (`zMcpServerAcp`, `zMessageMcpRequest`,
 `zMessageMcpNotification`, `zMessageMcpResponse`, `zMcpError`).
 
 Serving an `Arbor.MCP` server through a provider is left to a later bridge.
