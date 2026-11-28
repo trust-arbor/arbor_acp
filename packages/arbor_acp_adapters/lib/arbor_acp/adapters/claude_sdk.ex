@@ -1889,6 +1889,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           :ok ->
             {:ok, persist_current_session(state)}
 
+          # The process has already exited, most likely refusing to start. Its
+          # output and exit are still delivered, and they say why, so the start
+          # stays pending and fails from there instead of with a bare `:closed`.
+          {:error, :closed} ->
+            {:ok, persist_current_session(state)}
+
           {:error, reason} ->
             {:error, inspect(reason), forget_session_process(state, session_id, handle)}
         end

@@ -527,6 +527,31 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
       end
     end
 
+    # The adapter's first write may find the process already gone. Either
+    # way the client must get Claude Code's explanation.
+    test "session/new reports why a CLI that exits without reading refused to start",
+         %{root: root} do
+      cli = Path.join(root, "claude")
+
+      File.write!(cli, """
+      #!/bin/sh
+      echo "Error: this launch names MCP servers, which your administrator has disabled" >&2
+      exit 1
+      """)
+
+      File.chmod!(cli, 0o755)
+      bridge = start_bridge(root, cli)
+
+      try do
+        send_request(bridge, 2, "session/new", %{"cwd" => root, "sessionId" => "s"})
+        assert %{"error" => %{"message" => message}} = receive_response(bridge, 2)
+        assert message =~ "Claude Code stopped before the session started"
+        assert message =~ "your administrator has disabled"
+      after
+        AdapterBridge.close(bridge)
+      end
+    end
+
     test "session/new fails when the CLI skipped a settings file", %{root: root} do
       settings =
         ~s({"errors":[{"file":"/tmp/settings.json","path":"","message":"Invalid or malformed JSON"}]})
