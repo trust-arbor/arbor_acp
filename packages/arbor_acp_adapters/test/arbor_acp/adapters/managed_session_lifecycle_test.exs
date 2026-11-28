@@ -1,5 +1,6 @@
 defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
   use ExUnit.Case, async: true
+  alias Arbor.ACP.TestSupport.ClaudeStart
   alias Arbor.ACP.Adapters.{ClaudeSDK, Codex}
   alias Arbor.ACP.AdapterSupport.Subprocess
   import Arbor.ACP.TestHelpers, only: [wait_until: 1]
@@ -68,7 +69,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     id = "123e4567-e89b-12d3-a456-426614174000"
 
     assert {:error, _reason, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(1, "session/load", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -154,13 +155,13 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
 
   test "default managed ids can be resumed through the native CLI", %{state: state, root: root} do
     {:reply, %{"sessionId" => id}, state} =
-      ClaudeSDK.translate_outbound(request(1, "session/new", %{"cwd" => root}), state)
+      ClaudeStart.translate_outbound(request(1, "session/new", %{"cwd" => root}), state)
 
     assert Arbor.ACP.Adapters.ClaudeSDK.SessionStore.valid_session_id?(id)
     assert :ok = wait_until(fn -> length(argv_files(root)) == 1 end)
 
     assert {:reply, %{"sessionId" => ^id}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(2, "session/resume", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -179,7 +180,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     handle = state.port
 
     assert {:error, reason, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(2, "session/resume", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -253,7 +254,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     assert :ok = wait_until(fn -> length(argv_files(root)) == 1 end)
 
     assert {:reply, %{"sessionId" => ^id}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(2, "session/resume", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -302,7 +303,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     state = %{state | model: "unrelated-model"}
 
     {:reply, %{}, state} =
-      ClaudeSDK.translate_outbound(request(3, "session/close", %{"sessionId" => parent}), state)
+      ClaudeStart.translate_outbound(request(3, "session/close", %{"sessionId" => parent}), state)
 
     assert {:ok, _, state} =
              ClaudeSDK.fork_session(%{"sessionId" => parent, "cwd" => root}, state)
@@ -321,13 +322,13 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     assert :ok = wait_until(fn -> length(argv_files(root)) == 1 end)
 
     {:reply, %{}, state} =
-      ClaudeSDK.translate_outbound(request(2, "session/close", %{"sessionId" => id}), state)
+      ClaudeStart.translate_outbound(request(2, "session/close", %{"sessionId" => id}), state)
 
     assert {:ok, %{"sessionId" => fork}, state} =
              ClaudeSDK.fork_session(%{"sessionId" => id, "cwd" => root}, state)
 
     assert {:messages_and_reply, messages, %{"sessionId" => ^id}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(3, "session/load", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -335,13 +336,13 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     assert Enum.any?(messages, &(&1["params"]["sessionId"] == id))
 
     assert {:reply, %{}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(4, "session/close", %{"sessionId" => id}),
                state
              )
 
     assert {:reply, %{"sessionId" => ^id}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(5, "session/resume", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -349,7 +350,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     assert state.claude_session_id == native
 
     assert {:reply, %{}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(6, "session/delete", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -379,7 +380,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     {id, state} = new_session(state, root, "latest")
 
     {:reply, %{}, state} =
-      ClaudeSDK.translate_outbound(request(2, "session/close", %{"sessionId" => id}), state)
+      ClaudeStart.translate_outbound(request(2, "session/close", %{"sessionId" => id}), state)
 
     assert length(state.session_aliases) <= 1_024
     assert List.keymember?(state.session_aliases, id, 0)
@@ -409,7 +410,7 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
 
   defp new_session(state, cwd, id) do
     {:reply, %{"sessionId" => sid}, state} =
-      ClaudeSDK.translate_outbound(
+      ClaudeStart.translate_outbound(
         request(id, "session/new", %{"cwd" => cwd, "sessionId" => id}),
         state
       )

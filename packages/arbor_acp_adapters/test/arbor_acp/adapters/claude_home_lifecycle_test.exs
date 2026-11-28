@@ -1,5 +1,6 @@
 defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
   use ExUnit.Case, async: true
+  alias Arbor.ACP.TestSupport.ClaudeStart
   alias Arbor.ACP.Adapters.ClaudeSDK
   alias Arbor.ACP.Adapters.ClaudeSDK.SessionStore
   import Arbor.ACP.TestHelpers, only: [wait_until: 1]
@@ -50,7 +51,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     assert MapSet.new(lines(log)) == MapSet.new([home_a, home_b])
 
     {:reply, %{}, state} =
-      ClaudeSDK.translate_outbound(request(3, "session/close", %{"sessionId" => a}), state)
+      ClaudeStart.translate_outbound(request(3, "session/close", %{"sessionId" => a}), state)
 
     assert File.dir?(home_a)
 
@@ -79,7 +80,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     assert MapSet.new(Enum.map(sessions, & &1["sessionId"])) == MapSet.new([a, b])
 
     assert {:messages_and_reply, replay, %{"sessionId" => ^a}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(3, "session/load", %{"sessionId" => a, "cwd" => root}),
                state
              )
@@ -123,7 +124,10 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     write_transcript(home, root, a, "persistent")
 
     assert {:reply, %{}, state} =
-             ClaudeSDK.translate_outbound(request(3, "session/close", %{"sessionId" => a}), state)
+             ClaudeStart.translate_outbound(
+               request(3, "session/close", %{"sessionId" => a}),
+               state
+             )
 
     assert {:ok, [_]} = SessionStore.read_session_messages(a, claude_config_dir: home, cwd: root)
     assert {:ok, _} = ClaudeSDK.shutdown(state)
@@ -143,7 +147,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     File.write!(Path.join(home, ".credentials.json"), "new login")
 
     assert {:reply, %{}, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(3, "authenticate", %{"methodId" => "claude-login"}),
                state
              )
@@ -173,7 +177,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
       busy_state = Map.merge(state, busy)
 
       assert {:error, reason, rejected} =
-               ClaudeSDK.translate_outbound(
+               ClaudeStart.translate_outbound(
                  request(2, "authenticate", %{"methodId" => "claude-login"}),
                  busy_state
                )
@@ -245,7 +249,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     {id, state} = new_session(state, root, 1)
 
     result =
-      ClaudeSDK.translate_outbound(request(2, "session/close", %{"sessionId" => id}), state)
+      ClaudeStart.translate_outbound(request(2, "session/close", %{"sessionId" => id}), state)
 
     state = elem(result, tuple_size(result) - 1)
     assert File.dir?(home)
@@ -265,7 +269,10 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     state =
       Enum.reduce(1..3, state, fn id, state ->
         assert {:error, _reason, state} =
-                 ClaudeSDK.translate_outbound(request(id, "session/new", %{"cwd" => root}), state)
+                 ClaudeStart.translate_outbound(
+                   request(id, "session/new", %{"cwd" => root}),
+                   state
+                 )
 
         assert state.session_homes == %{}
         assert owned.() == initial
@@ -295,7 +302,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     }
 
     assert {:messages, messages, failed} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(2, "session/close", %{"sessionId" => id}),
                state
              )
@@ -310,7 +317,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     assert :ok = Arbor.ACP.AdapterSupport.Subprocess.command(handle, "{}\n")
 
     assert {:error, _reason, ^failed} =
-             ClaudeSDK.translate_outbound(request(3, "session/new", %{"cwd" => root}), failed)
+             ClaudeStart.translate_outbound(request(3, "session/new", %{"cwd" => root}), failed)
 
     recovered = %{
       failed
@@ -341,7 +348,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     }
 
     assert {:error, _, failed} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(2, "session/delete", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -364,7 +371,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
     handle = state.port
 
     assert {:error, reason, state} =
-             ClaudeSDK.translate_outbound(
+             ClaudeStart.translate_outbound(
                request(2, "session/new", %{"sessionId" => id, "cwd" => root}),
                state
              )
@@ -376,7 +383,7 @@ defmodule Arbor.ACP.Adapters.ClaudeHomeLifecycleTest do
 
   defp new_session(state, cwd, id) do
     {:reply, %{"sessionId" => sid}, state} =
-      ClaudeSDK.translate_outbound(request(id, "session/new", %{"cwd" => cwd}), state)
+      ClaudeStart.translate_outbound(request(id, "session/new", %{"cwd" => cwd}), state)
 
     {sid, state}
   end

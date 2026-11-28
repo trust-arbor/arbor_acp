@@ -12,6 +12,8 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
 
   use ExUnit.Case, async: true
 
+  alias Arbor.ACP.TestSupport.ClaudeStart
+
   import Arbor.ACP.TestHelpers, only: [wait_until: 1]
 
   alias Arbor.ACP.AdapterBridge
@@ -81,7 +83,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
           ] do
         msg = %{"id" => 1, "method" => method, "params" => params}
 
-        assert {:error, reason, _state} = ClaudeSDK.translate_outbound(msg, state)
+        assert {:error, reason, _state} = ClaudeStart.translate_outbound(msg, state)
 
         assert reason =~ ~r/not authorized|workspace/i,
                "#{method} must reject a cwd outside the roots, got: #{inspect(reason)}"
@@ -121,7 +123,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         }
       }
 
-      assert {:error, reason, _state} = ClaudeSDK.translate_outbound(msg, state)
+      assert {:error, reason, _state} = ClaudeStart.translate_outbound(msg, state)
       assert reason =~ ~r/not authorized|workspace/i
       refute reason =~ "was not found"
     end
@@ -137,13 +139,9 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
       pid_log = Path.join(root, "pids.log")
       cli = Path.join(root, "claude")
 
-      File.write!(cli, """
-      #!/bin/sh
-      printf '%s %s\\n' "$$" "$(pwd)" >> "#{pid_log}"
-      while IFS= read -r _line; do :; done
-      """)
-
-      File.chmod!(cli, 0o755)
+      ClaudeStart.write_cli(cli,
+        prelude: ~s|printf '%s %s\\n' "$$" "$(pwd)" >> "#{pid_log}"|
+      )
 
       {:ok, bridge} =
         AdapterBridge.start_link(
@@ -221,7 +219,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         }
       }
 
-      assert {:reply, result, state} = ClaudeSDK.translate_outbound(msg, state)
+      assert {:reply, result, state} = ClaudeStart.translate_outbound(msg, state)
       assert state.bypass_allowed? == false
       refute result["modes"]["availableModes"] |> Enum.any?(&(&1["id"] == "bypassPermissions"))
 
@@ -270,7 +268,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         "params" => %{"sessionId" => session_id, "cwd" => escaped}
       }
 
-      _ = ClaudeSDK.translate_outbound(delete, state)
+      _ = ClaudeStart.translate_outbound(delete, state)
 
       assert File.exists?(transcript_path(config_dir, outside, session_id)),
              "session/delete removed an outside transcript via a lexical cwd escape"
@@ -293,7 +291,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:reply, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 1,
             "method" => "session/new",
@@ -311,7 +309,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         }
       }
 
-      assert {:error, reason, _state} = ClaudeSDK.translate_outbound(forged, state)
+      assert {:error, reason, _state} = ClaudeStart.translate_outbound(forged, state)
       assert reason =~ ~r/unknown|not bound|session/i
 
       stdin = (File.exists?(stdin_log) && File.read!(stdin_log)) || ""
@@ -337,7 +335,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:messages_and_reply, _, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 1,
             "method" => "session/load",
@@ -376,7 +374,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:reply, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 1,
             "method" => "session/new",
@@ -386,7 +384,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:reply, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 2,
             "method" => "session/new",
@@ -398,7 +396,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
       state = put_pending_on_session(state, "session-a", "acp-file", "ctrl-file-1")
 
       result =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{"id" => "acp-file", "result" => %{"content" => []}},
           state
         )
@@ -484,7 +482,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
           "params" => %{"cwd" => workspace}
         }
 
-        assert {:error, reason, _state} = ClaudeSDK.translate_outbound(msg, state)
+        assert {:error, reason, _state} = ClaudeStart.translate_outbound(msg, state)
 
         assert reason =~ ~r/not authorized|workspace/i,
                "callback #{inspect(callback)} was treated as allow, got: #{inspect(reason)}"
@@ -502,7 +500,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         ClaudeSDK.init(cwd: root, claude_config_dir: Path.join(root, "claude"), managed: false)
 
       {:reply, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{"id" => 1, "method" => "session/new", "params" => %{"cwd" => ws_a}},
           state
         )
@@ -513,7 +511,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         "params" => %{"cwd" => ws_b}
       }
 
-      assert {:reply, result, _state} = ClaudeSDK.translate_outbound(sibling, state)
+      assert {:reply, result, _state} = ClaudeStart.translate_outbound(sibling, state)
       assert is_binary(result["sessionId"])
     end
   end
@@ -548,7 +546,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         "params" => %{"sessionId" => session_id, "cwd" => workspace}
       }
 
-      _ = ClaudeSDK.translate_outbound(delete, state)
+      _ = ClaudeStart.translate_outbound(delete, state)
 
       assert File.exists?(transcript_path(config_dir, outside, session_id)),
              "session/delete removed an outside worktree transcript"
@@ -570,7 +568,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:reply, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 1,
             "method" => "session/new",
@@ -585,7 +583,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         "params" => %{"sessionId" => "forged-session", "modeId" => "acceptEdits"}
       }
 
-      assert {:error, reason, _state} = ClaudeSDK.translate_outbound(set_mode, state)
+      assert {:error, reason, _state} = ClaudeStart.translate_outbound(set_mode, state)
       assert reason =~ ~r/unknown|not bound|session/i
 
       cancel = %{
@@ -593,7 +591,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         "params" => %{"sessionId" => "forged-session"}
       }
 
-      assert {:error, cancel_reason, _state} = ClaudeSDK.translate_outbound(cancel, state)
+      assert {:error, cancel_reason, _state} = ClaudeStart.translate_outbound(cancel, state)
       assert cancel_reason =~ ~r/unknown|not bound|session/i
 
       stdin = (File.exists?(stdin_log) && File.read!(stdin_log)) || ""
@@ -623,7 +621,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:messages_and_reply, _, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 1,
             "method" => "session/load",
@@ -639,7 +637,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:reply, _, state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 2,
             "method" => "session/new",
@@ -691,7 +689,7 @@ defmodule Arbor.ACP.Adapters.SessionIsolationSecurityTest do
         )
 
       {:reply, _, _state} =
-        ClaudeSDK.translate_outbound(
+        ClaudeStart.translate_outbound(
           %{
             "id" => 1,
             "method" => "session/new",
