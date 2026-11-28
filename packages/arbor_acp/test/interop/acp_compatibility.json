@@ -23,6 +23,7 @@
       "GitHub Copilot",
       "Goose",
       "Hermes Agent",
+      "Imagera Code",
       "Inferpal",
       "Junie by JetBrains",
       "Kaagum",
@@ -44,13 +45,16 @@
       "Raxol",
       "Stakpak",
       "VT Code",
+      "WrongStack",
       "ZenCODE",
+      "acp-llm-adapter",
       "crow-cli",
       "fast-agent",
       "fount",
       "localharness",
       "siGit Code",
-      "stdio Bus"
+      "stdio Bus",
+      "zycode"
     ]
   },
   "registry": {
@@ -62,39 +66,39 @@
       },
       {
         "id": "amp-acp",
-        "version": "0.10.0"
+        "version": "0.13.0"
       },
       {
         "id": "antigravity-acp",
-        "version": "1.4.3"
+        "version": "1.5.2"
       },
       {
         "id": "auggie",
-        "version": "0.36.0"
+        "version": "0.37.0"
       },
       {
         "id": "autohand",
-        "version": "0.2.1"
+        "version": "0.9.12"
       },
       {
         "id": "bob",
-        "version": "2.0.9"
+        "version": "2.1.0"
       },
       {
         "id": "claude-acp",
-        "version": "0.97.0"
+        "version": "0.113.0"
       },
       {
         "id": "cline",
-        "version": "3.0.74"
+        "version": "3.0.76"
       },
       {
         "id": "codebuddy-code",
-        "version": "2.176.0"
+        "version": "2.187.0"
       },
       {
         "id": "codex-acp",
-        "version": "2.3.0"
+        "version": "2.12.1"
       },
       {
         "id": "cortex-code",
@@ -106,11 +110,11 @@
       },
       {
         "id": "crow-cli",
-        "version": "0.1.24"
+        "version": "0.1.51"
       },
       {
         "id": "cursor",
-        "version": "2026.10.22"
+        "version": "2026.11.22"
       },
       {
         "id": "deepagents",
@@ -118,67 +122,75 @@
       },
       {
         "id": "devin",
-        "version": "3000.11.205"
+        "version": "3000.15.14"
       },
       {
         "id": "dimcode",
-        "version": "0.5.21"
+        "version": "0.5.35"
       },
       {
         "id": "dirac",
-        "version": "0.5.24"
+        "version": "0.6.3"
       },
       {
         "id": "factory-droid",
-        "version": "0.249.0"
+        "version": "1.23.0"
       },
       {
         "id": "fast-agent",
-        "version": "0.10.1"
+        "version": "0.10.66"
       },
       {
         "id": "gemini",
-        "version": "0.65.0"
+        "version": "0.71.1"
       },
       {
         "id": "github-copilot-cli",
-        "version": "1.0.103"
+        "version": "1.0.117"
       },
       {
         "id": "glm-acp-agent",
-        "version": "1.15.0"
+        "version": "1.18.0"
       },
       {
         "id": "goose",
-        "version": "1.56.0"
+        "version": "1.61.1"
       },
       {
         "id": "grok-build",
-        "version": "1.0.70"
+        "version": "1.0.94"
       },
       {
         "id": "harn",
-        "version": "0.10.180"
+        "version": "0.10.203"
       },
       {
         "id": "junie",
-        "version": "3813.9.0"
+        "version": "4171.7.0"
       },
       {
         "id": "kilo",
-        "version": "7.8.17"
+        "version": "7.8.32"
       },
       {
         "id": "kimchi",
-        "version": "1.21.0"
+        "version": "1.42.4"
       },
       {
         "id": "kimi",
         "version": "1.52.0"
       },
       {
+        "id": "kimi-code",
+        "version": "2.8.1"
+      },
+      {
+        "id": "kiro",
+        "version": "3.6.2"
+      },
+      {
         "id": "minimax-code",
-        "version": "0.2.7"
+        "version": "0.8.0"
       },
       {
         "id": "minion-code",
@@ -186,23 +198,27 @@
       },
       {
         "id": "mistral-vibe",
-        "version": "3.0.1"
+        "version": "3.1.4"
+      },
+      {
+        "id": "muse-code",
+        "version": "1.4.24"
       },
       {
         "id": "nova",
-        "version": "1.1.59"
+        "version": "1.1.69"
       },
       {
         "id": "opencode",
-        "version": "1.19.4"
+        "version": "2.4.2"
       },
       {
         "id": "opencode-v2",
-        "version": "2.1.4"
+        "version": "2.4.2"
       },
       {
         "id": "pi-acp",
-        "version": "0.0.34"
+        "version": "0.0.35"
       },
       {
         "id": "poolside",
@@ -210,15 +226,15 @@
       },
       {
         "id": "qoder",
-        "version": "0.2.14"
+        "version": "1.1.100"
       },
       {
         "id": "qwen-code",
-        "version": "0.26.1"
+        "version": "0.28.7"
       },
       {
         "id": "sigit",
-        "version": "1.7.5"
+        "version": "1.7.11"
       },
       {
         "id": "stakpak",
