@@ -25,7 +25,7 @@ defmodule Arbor.ACP.Adapter do
   - `modes/0` — return supported operational modes for session responses
   - `config_options/0` — return supported config options for session responses
   - `list_sessions/2` — return available sessions (for `session/list`)
-  - `fork_session/2` — fork an existing session (for `session/fork`)
+  - `fork_session/2` or `fork_session/3` — fork an existing session (for `session/fork`)
   - `auth_methods/1` — return initialize `authMethods` for adapter options
   - `auth_methods/2` — optionally return auth methods using adapter state
   """
@@ -285,6 +285,19 @@ defmodule Arbor.ACP.Adapter do
               {:ok, map(), state()} | {:error, any(), state()}
 
   @doc """
+  Fork an existing session, with the option of answering later.
+
+  Optional. When an adapter exports it, `AdapterBridge` calls it instead of
+  `fork_session/2` and passes the JSON-RPC id of the `session/fork` request.
+  Besides the `fork_session/2` results it may return `{:pending, state}`: the
+  bridge then sends nothing, and the adapter answers `request_id` itself with
+  a response or error message from `handle_adapter_message/2`. Use it when the
+  fork is only known to have worked after the native agent confirms it.
+  """
+  @callback fork_session(params :: map(), request_id :: term(), state()) ::
+              {:ok, map(), state()} | {:error, any(), state()} | {:pending, state()}
+
+  @doc """
   Short identifier for the adapter, such as `"claude_sdk"` or `"codex"`.
 
   `AdapterBridge` reports it as `_meta.ex_mcp.native.adapter` on every ACP
@@ -306,6 +319,7 @@ defmodule Arbor.ACP.Adapter do
     auth_methods: 2,
     list_sessions: 2,
     fork_session: 2,
+    fork_session: 3,
     handle_adapter_message: 2,
     outbound_write_failed: 3,
     subprocess_receipt: 2,

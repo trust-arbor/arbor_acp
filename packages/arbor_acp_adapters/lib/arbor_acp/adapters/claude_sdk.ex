@@ -430,6 +430,32 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     end
   end
 
+  # The bridge calls this in place of `fork_session/2` and passes the id of
+  # the `session/fork` request, so the reply can wait for Claude Code to
+  # confirm the fork's start like the other session starts do.
+  @impl true
+  def fork_session(params, request_id, state) do
+    case fork_session(params, state) do
+      {:ok, result, %{session_id: forked_id, pending_starts: starts} = forked}
+      when is_map_key(starts, forked_id) ->
+        # The client is only given the fork's id once it runs, so the copy
+        # made for a fork that never starts is removed again.
+        parent_opts =
+          params
+          |> Map.put("sessionId", params["sessionId"] || state.session_id)
+          |> session_store_opts(forked)
+          |> Map.put(:cwd, forked.cwd)
+
+        starts = Map.update!(starts, forked_id, &Map.put(&1, :discard, parent_opts))
+
+        {:pending,
+         put_start_request(%{forked | pending_starts: starts}, forked_id, request_id, result)}
+
+      answered ->
+        answered
+    end
+  end
+
   @impl true
   def translate_outbound(_msg, %{cleanup_result: {:error, reason}} = state),
     do: {:error, "Claude child cleanup is unconfirmed: #{inspect(reason)}", state}
@@ -1984,9 +2010,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   # The reply to `session/new`, `session/load` and `session/resume` is held
   # until then, so a client is never handed a session that is not running, and
   # session updates are held behind it because the client cannot use a session
-  # id it has not been given. `session/fork` is answered through
-  # `fork_session/2`, which must return its result at once; its start is still
-  # checked, and a fork that fails to start is closed.
+  # id it has not been given. `session/fork` is held the same way through
+  # `fork_session/3`. A bridge that predates that callback uses
+  # `fork_session/2`, which must return its result at once; the start is still
+  # checked there, and a fork that fails to start is closed.
 
   defp hold_start_reply(result, %{"id" => id, "method" => method}, before)
        when method in @start_methods do
@@ -2193,6 +2220,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
       start ->
         state = %{state | pending_starts: drop_start(state.pending_starts, session_id)}
+        state = discard_unstarted_fork(state, session_id, start)
 
         message =
           message ||
@@ -2207,6 +2235,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         end
     end
   end
+
+  # A fork whose reply was held never reached the client. Its process is
+  # closed first so nothing writes to the copy while it is removed.
+  defp discard_unstarted_fork(state, session_id, %{discard: store_opts}) do
+    state = close_session_process(state, session_id)
+    _ = SessionStore.delete_session(session_id, store_opts)
+    state
+  end
+
+  defp discard_unstarted_fork(state, _session_id, _start), do: state
 
   defp drop_start(starts, session_id) do
     case Map.pop(starts, session_id) do

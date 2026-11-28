@@ -444,6 +444,112 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
     end
   end
 
+  describe "session/fork" do
+    defp fork(state, root, id \\ 7) do
+      transcript = write_history(state, root)
+
+      assert {:pending, state} =
+               ClaudeSDK.fork_session(%{"sessionId" => @uuid, "cwd" => root}, id, state)
+
+      [{forked_id, start}] = Map.to_list(state.pending_starts)
+      copy = Path.join(Path.dirname(transcript), forked_id <> ".jsonl")
+      assert File.exists?(copy)
+      %{state: state, forked_id: forked_id, start: start, transcript: transcript, copy: copy}
+    end
+
+    test "the reply is held until Claude has confirmed the fork's start", %{root: root} do
+      %{state: state, forked_id: forked_id, start: start, copy: copy} =
+        fork(silent_state(root), root)
+
+      assert %{id: 7} = start.request
+
+      assert {:skip, state} =
+               ClaudeStart.frame(state, forked_id, ClaudeStart.control_success(start.init_id))
+
+      assert {:messages, [reply | _updates], state} =
+               ClaudeStart.frame(state, forked_id, ClaudeStart.control_success(start.settings_id))
+
+      assert %{"id" => 7, "result" => %{"sessionId" => ^forked_id} = result} = reply
+      assert %{"availableModes" => [_ | _]} = result["modes"]
+      assert [_ | _] = result["configOptions"]
+      assert state.pending_starts == %{}
+      assert Map.has_key?(state.session_processes, forked_id)
+      assert File.exists?(copy)
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "a fork refused over settings fails the request and removes the copy", %{root: root} do
+      %{state: state, forked_id: forked_id, start: start, transcript: transcript, copy: copy} =
+        fork(silent_state(root), root)
+
+      report =
+        ClaudeStart.control_success(start.settings_id, %{
+          "errors" => [%{"file" => "/x/settings.json", "path" => "", "message" => "Invalid"}]
+        })
+
+      assert {:messages, [%{"id" => 7, "error" => error}], state} =
+               ClaudeStart.frame(state, forked_id, report)
+
+      assert error["message"] =~ "/x/settings.json (Invalid)"
+      refute Map.has_key?(state.session_processes, forked_id)
+      assert state.pending_starts == %{}
+      refute File.exists?(copy)
+      assert File.exists?(transcript)
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "a fork that is never confirmed fails at its deadline", %{root: root} do
+      %{state: state, forked_id: forked_id, start: start, copy: copy} =
+        fork(silent_state(root), root)
+
+      assert {:messages, [%{"id" => 7, "error" => error}], state} =
+               ClaudeSDK.handle_adapter_message(
+                 {:claude_start_timeout, forked_id, start.init_id},
+                 state
+               )
+
+      assert error["message"] =~ "did not confirm the session start in time"
+      refute Map.has_key?(state.session_processes, forked_id)
+      refute File.exists?(copy)
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "fork_session/2 still answers at once and keeps the copy if the start fails",
+         %{root: root} do
+      state = silent_state(root)
+      transcript = write_history(state, root)
+
+      assert {:ok, %{"sessionId" => forked_id}, state} =
+               ClaudeSDK.fork_session(%{"sessionId" => @uuid, "cwd" => root}, state)
+
+      start = Map.fetch!(state.pending_starts, forked_id)
+      assert start.request == nil
+
+      report =
+        ClaudeStart.control_success(start.settings_id, %{
+          "errors" => [%{"file" => "/x/settings.json", "path" => "", "message" => "Invalid"}]
+        })
+
+      assert {:skip, state} = ClaudeStart.frame(state, forked_id, report)
+      refute Map.has_key?(state.session_processes, forked_id)
+      assert File.exists?(Path.join(Path.dirname(transcript), forked_id <> ".jsonl"))
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "an unmanaged adapter answers the fork at once", %{root: root} do
+      {:ok, state} =
+        ClaudeSDK.init(cwd: root, managed: false, claude_config_dir: Path.join(root, "config"))
+
+      write_history(state, root)
+
+      assert {:ok, %{"sessionId" => forked_id}, state} =
+               ClaudeSDK.fork_session(%{"sessionId" => @uuid, "cwd" => root}, 7, state)
+
+      assert is_binary(forked_id)
+      assert state.pending_starts == %{}
+    end
+  end
+
   describe "through the bridge" do
     defp start_bridge(root, cli, opts \\ []) do
       {:ok, bridge} =
@@ -583,6 +689,46 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
         assert %{"error" => %{"message" => message}} = receive_response(bridge, 2)
         assert message =~ "Claude Code stopped before the session started"
         assert message =~ "your administrator has disabled"
+      after
+        AdapterBridge.close(bridge)
+      end
+    end
+
+    defp bridge_history(root) do
+      {:ok, state} = ClaudeSDK.init(cwd: root, claude_config_dir: Path.join(root, "config"))
+      write_history(state, root)
+    end
+
+    test "session/fork succeeds once the CLI has confirmed the start", %{root: root} do
+      bridge_history(root)
+      bridge = start_bridge(root, ClaudeStart.write_cli(Path.join(root, "claude")))
+
+      try do
+        send_request(bridge, 2, "session/fork", %{"cwd" => root, "sessionId" => @uuid})
+
+        assert %{"result" => %{"sessionId" => forked_id, "configOptions" => [_ | _]}} =
+                 receive_response(bridge, 2)
+
+        assert forked_id != @uuid
+      after
+        AdapterBridge.close(bridge)
+      end
+    end
+
+    test "session/fork fails when the CLI skipped a settings file", %{root: root} do
+      transcript = bridge_history(root)
+
+      settings =
+        ~s({"errors":[{"file":"/tmp/settings.json","path":"","message":"Invalid or malformed JSON"}]})
+
+      bridge =
+        start_bridge(root, ClaudeStart.write_cli(Path.join(root, "claude"), settings: settings))
+
+      try do
+        send_request(bridge, 2, "session/fork", %{"cwd" => root, "sessionId" => @uuid})
+        assert %{"error" => error} = receive_response(bridge, 2)
+        assert error["message"] =~ "/tmp/settings.json (Invalid or malformed JSON)"
+        assert Path.wildcard(Path.join(Path.dirname(transcript), "*.jsonl")) == [transcript]
       after
         AdapterBridge.close(bridge)
       end

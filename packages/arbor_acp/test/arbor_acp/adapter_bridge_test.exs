@@ -920,6 +920,42 @@ defmodule Arbor.ACP.AdapterBridgeTest do
     def translate_inbound(_line, state), do: {:skip, state}
   end
 
+  # Answers `session/fork` later, as an adapter does when the fork is only
+  # known to have worked once its native agent confirms it.
+  defmodule DeferredForkAdapter do
+    @behaviour Arbor.ACP.Adapter
+
+    defstruct []
+
+    @impl true
+    def init(_opts), do: {:ok, %__MODULE__{}}
+
+    @impl true
+    def command(_opts), do: {"cat", []}
+
+    @impl true
+    def capabilities, do: %{"sessionCapabilities" => %{}}
+
+    @impl true
+    def fork_session(_params, _state), do: raise("the bridge must call fork_session/3")
+
+    @impl true
+    def fork_session(%{"sessionId" => "immediate"}, _request_id, state),
+      do: {:ok, %{"sessionId" => "forked-immediate"}, state}
+
+    def fork_session(_params, _request_id, state), do: {:pending, state}
+
+    @impl true
+    def translate_outbound(_msg, state), do: {:ok, :skip, state}
+
+    @impl true
+    def translate_inbound(_line, state), do: {:skip, state}
+
+    @impl true
+    def handle_adapter_message({:fork_settled, message}, state), do: {:messages, [message], state}
+    def handle_adapter_message(_message, state), do: {:skip, state}
+  end
+
   defmodule SyntheticMessagesAdapter do
     @behaviour Arbor.ACP.Adapter
 
@@ -1558,6 +1594,42 @@ defmodule Arbor.ACP.AdapterBridgeTest do
       assert msg["id"] == 52
       assert msg["result"]["sessionId"] == "forked-s1"
       assert msg["result"]["_meta"]["cwd"] == "/tmp/project"
+
+      AdapterBridge.close(bridge)
+    end
+
+    test "a fork_session/3 adapter answers session/fork itself when it returns :pending" do
+      {:ok, bridge} = AdapterBridge.start_link(adapter: DeferredForkAdapter, adapter_opts: [])
+      init = send_initialize(bridge)
+      assert get_in(init, ["result", "agentCapabilities", "sessionCapabilities", "fork"]) == %{}
+
+      fork = fn session_id, id ->
+        Jason.encode!(%{
+          "jsonrpc" => "2.0",
+          "method" => "session/fork",
+          "params" => %{"sessionId" => session_id, "cwd" => "/tmp/project"},
+          "id" => id
+        })
+      end
+
+      # The pending fork is sent first and is still unanswered when a later
+      # request completes, so the bridge did not answer it.
+      assert :ok = AdapterBridge.send_message(bridge, fork.("deferred", 60))
+      assert :ok = AdapterBridge.send_message(bridge, fork.("immediate", 61))
+
+      {:ok, raw} = AdapterBridge.receive_message(bridge, 5_000)
+      assert %{"id" => 61, "result" => %{"sessionId" => "forked-immediate"}} = Jason.decode!(raw)
+
+      refusal = %{
+        "jsonrpc" => "2.0",
+        "id" => 60,
+        "error" => %{"code" => -32_603, "message" => "the fork did not start"}
+      }
+
+      send(bridge, {:fork_settled, refusal})
+
+      {:ok, raw} = AdapterBridge.receive_message(bridge, 5_000)
+      assert Jason.decode!(raw) == refusal
 
       AdapterBridge.close(bridge)
     end

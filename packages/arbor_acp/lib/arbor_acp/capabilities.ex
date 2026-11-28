@@ -152,7 +152,12 @@ defmodule Arbor.ACP.Capabilities do
 
   @spec advertise_adapter_session_fork(map(), module()) :: map()
   def advertise_adapter_session_fork(caps, adapter_mod) do
-    put(caps, :session_fork, function_exported?(adapter_mod, :fork_session, 2))
+    put(
+      caps,
+      :session_fork,
+      function_exported?(adapter_mod, :fork_session, 2) or
+        function_exported?(adapter_mod, :fork_session, 3)
+    )
   end
 
   defp session_caps(caps) do

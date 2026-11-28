@@ -623,7 +623,8 @@ defmodule Arbor.ACP.AdapterBridge do
       not ensure_capability(state, :session_fork) ->
         {:reply, :ok, reject_unsupported_method(state, id, "session/fork")}
 
-      function_exported?(state.adapter_mod, :fork_session, 2) ->
+      function_exported?(state.adapter_mod, :fork_session, 3) or
+          function_exported?(state.adapter_mod, :fork_session, 2) ->
         handle_adapter_fork_callback(msg, id, state)
 
       true ->
@@ -891,7 +892,17 @@ defmodule Arbor.ACP.AdapterBridge do
   defp handle_adapter_fork_callback(msg, id, state) do
     params = Map.get(msg, "params", %{})
 
-    case state.adapter_mod.fork_session(params, state.adapter_state) do
+    # `fork_session/3` is given the request id so it can answer later.
+    forked =
+      if function_exported?(state.adapter_mod, :fork_session, 3),
+        do: state.adapter_mod.fork_session(params, id, state.adapter_state),
+        else: state.adapter_mod.fork_session(params, state.adapter_state)
+
+    case forked do
+      # The adapter answers the request itself once the fork is confirmed.
+      {:pending, adapter_state} ->
+        {:reply, :ok, %{state | adapter_state: adapter_state}}
+
       {:ok, result, adapter_state} ->
         state = %{state | adapter_state: adapter_state}
         {:reply, :ok, synthesize_session_lifecycle_result(state, id, result)}

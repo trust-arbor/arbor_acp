@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the optional `Arbor.ACP.Adapter` callback `fork_session/3`. `AdapterBridge` calls it in place of `fork_session/2` and passes the id of the `session/fork` request. It may return `{:pending, state}`, in which case the bridge sends nothing and the adapter answers the request later from `handle_adapter_message/2`. Adapters that only implement `fork_session/2` are unaffected.
+
 - Track ACP TypeScript SDK 2.12.0 (was 1.9.0) as the reviewed interoperability baseline. No change to the ACP v1 wire behaviour was needed. In opt-in `compaction_update` and `compaction_summary_chunk` updates, a `resource_link` whose `size` is not a whole number now has that field removed, as the SDK does; previously any number was kept.
 
 ## 1.0.0-rc.5 — 2026-10-31
