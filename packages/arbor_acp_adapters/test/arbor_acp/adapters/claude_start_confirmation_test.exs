@@ -29,6 +29,27 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
 
   defp request(id, method, params), do: %{"id" => id, "method" => method, "params" => params}
 
+  # A stored transcript, so `session/load` and `session/resume` have history.
+  defp write_history(state, root) do
+    store = Arbor.ACP.Adapters.ClaudeSDK.SessionStore
+    cwd = Arbor.ACP.AdapterSupport.WorkspacePath.canonical(root)
+    dir = Path.join([state.opts[:claude_config_dir], "projects", store.project_key(cwd)])
+    File.mkdir_p!(dir)
+    path = Path.join(dir, @uuid <> ".jsonl")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "sessionId" => @uuid,
+        "cwd" => cwd,
+        "type" => "user",
+        "message" => %{"role" => "user", "content" => "earlier"}
+      }) <> "\n"
+    )
+
+    path
+  end
+
   defp new_session(state, root, id \\ 1) do
     assert {:ok, :pending, state} =
              ClaudeSDK.translate_outbound(
@@ -221,33 +242,204 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
       assert {:ok, _} = ClaudeSDK.shutdown(state)
     end
 
-    test "a second start for a session that is still starting is refused", %{root: root} do
+    test "a second start for a session that is still starting is refused and changes nothing",
+         %{root: root} do
       state = silent_state(root)
-      config = state.opts[:claude_config_dir]
-      store = Arbor.ACP.Adapters.ClaudeSDK.SessionStore
-      cwd = Arbor.ACP.AdapterSupport.WorkspacePath.canonical(root)
-      dir = Path.join([config, "projects", store.project_key(cwd)])
-      File.mkdir_p!(dir)
+      write_history(state, root)
+      other = Path.join(root, "other")
+      File.mkdir_p!(other)
 
-      File.write!(
-        Path.join(dir, @uuid <> ".jsonl"),
-        Jason.encode!(%{
-          "sessionId" => @uuid,
-          "cwd" => cwd,
-          "type" => "user",
-          "message" => %{"role" => "user", "content" => "earlier"}
-        }) <> "\n"
-      )
-
-      resume = %{"sessionId" => @uuid, "cwd" => root}
+      first = %{
+        "sessionId" => @uuid,
+        "cwd" => root,
+        "_meta" => %{
+          "claudeCode" => %{"options" => %{"allowDangerouslySkipPermissions" => false}}
+        }
+      }
 
       assert {:ok, :pending, state} =
-               ClaudeSDK.translate_outbound(request(1, "session/resume", resume), state)
+               ClaudeSDK.translate_outbound(request(1, "session/resume", first), state)
+
+      before = state.session_processes[@uuid].fields
+      assert before.bypass_allowed? == false
 
       assert {:error, "Claude session is still starting", state} =
-               ClaudeSDK.translate_outbound(request(2, "session/resume", resume), state)
+               ClaudeSDK.translate_outbound(
+                 request(2, "session/resume", %{"sessionId" => @uuid, "cwd" => other}),
+                 state
+               )
 
       assert %{request: %{id: 1}} = state.pending_starts[@uuid]
+      assert state.session_processes[@uuid].fields == before
+      assert state.bypass_allowed? == false
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "output that is not valid UTF-8 still yields an encodable error", %{root: root} do
+      {_start, state} = new_session(silent_state(root), root)
+      handle = state.session_processes["s"].handle
+
+      assert {:skip, state} = ClaudeStart.frame(state, "s", <<"Error: caf", 233, " is missing">>)
+      assert {:skip, state} = ClaudeStart.frame(state, "s", String.duplicate("x", 5_000))
+
+      closed = {:arbor_rpc, Subprocess.identity(handle), {:closed, {:exit_status, 1}, ""}}
+
+      assert {:messages, [%{"id" => 1, "error" => %{"message" => message}} = reply], state} =
+               ClaudeSDK.handle_adapter_message(closed, state)
+
+      assert message =~ "Error: caf? is missing"
+      assert byte_size(message) < 1_000
+      assert {:ok, _json} = Jason.encode(reply)
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "a settings report this adapter cannot read still fails the start", %{root: root} do
+      for errors <- [["settings.json is invalid"], %{"file" => "/x/settings.json"}, [7]] do
+        {start, state} = new_session(silent_state(root), root)
+
+        assert {:skip, state} =
+                 ClaudeStart.frame(state, "s", ClaudeStart.control_success(start.init_id))
+
+        report = ClaudeStart.control_success(start.settings_id, %{"errors" => errors})
+
+        assert {:messages, [%{"id" => 1, "error" => error} = reply], state} =
+                 ClaudeStart.frame(state, "s", report)
+
+        assert error["message"] =~ "Claude Code skipped"
+        assert [%{"file" => _, "path" => _, "message" => _} | _] = error["data"]["settingsErrors"]
+        assert {:ok, _json} = Jason.encode(reply)
+        refute Map.has_key?(state.session_processes, "s")
+        assert {:ok, _} = ClaudeSDK.shutdown(state)
+      end
+    end
+
+    test "a failure reported in the last unterminated line is the reason given", %{root: root} do
+      {start, state} = new_session(silent_state(root), root)
+      handle = state.session_processes["s"].handle
+
+      init =
+        ClaudeStart.control_success(start.init_id, %{
+          "commands" => [%{"name" => "review", "description" => "Review the change"}]
+        })
+
+      report =
+        ClaudeStart.control_success(start.settings_id, %{
+          "errors" => [%{"file" => "/x/settings.json", "path" => "", "message" => "Invalid"}]
+        })
+
+      remainder = Jason.encode!(init) <> "\n" <> Jason.encode!(report)
+      closed = {:arbor_rpc, Subprocess.identity(handle), {:closed, :normal, remainder}}
+
+      # Nothing but the failure: the client was never given this session id.
+      assert {:messages, [%{"id" => 1, "error" => %{"message" => message}}], state} =
+               ClaudeSDK.handle_adapter_message(closed, state)
+
+      assert message =~ "/x/settings.json (Invalid)"
+      assert state.pending_starts == %{}
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "a start that is never confirmed fails at its deadline", %{root: root} do
+      {start, state} = new_session(silent_state(root), root)
+
+      assert {:skip, state} =
+               ClaudeStart.frame(state, "s", ClaudeStart.control_success(start.init_id))
+
+      # A deadline left over from an earlier start of the same session is ignored.
+      assert {:skip, state} =
+               ClaudeSDK.handle_adapter_message({:claude_start_timeout, "s", "stale"}, state)
+
+      assert Map.has_key?(state.pending_starts, "s")
+
+      assert {:messages, [%{"id" => 1, "error" => %{"message" => message}}], state} =
+               ClaudeSDK.handle_adapter_message(
+                 {:claude_start_timeout, "s", start.init_id},
+                 state
+               )
+
+      assert message =~ "did not confirm the session start in time"
+      refute Map.has_key?(state.session_processes, "s")
+      assert state.pending_starts == %{}
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "the deadline is armed for the configured time and disarmed once confirmed",
+         %{root: root} do
+      cli = Path.join(root, "claude")
+      File.write!(cli, "#!/bin/sh\nwhile IFS= read -r _line; do :; done\n")
+      File.chmod!(cli, 0o755)
+
+      {:ok, state} =
+        ClaudeSDK.init(
+          cwd: root,
+          cli_path: cli,
+          claude_config_dir: Path.join(root, "config"),
+          start_timeout: 1
+        )
+
+      {start, state} = new_session(state, root)
+      init_id = start.init_id
+      assert_receive {:claude_start_timeout, "s", ^init_id}
+
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+
+      {:ok, state} =
+        ClaudeSDK.init(cwd: root, cli_path: cli, claude_config_dir: Path.join(root, "config"))
+
+      {start, state} = new_session(state, root)
+      state = ClaudeStart.confirm_all(state)
+      assert Process.read_timer(start.timer) == false
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+  end
+
+  describe "session/load and session/resume" do
+    test "session/load replays history at once and holds its reply", %{root: root} do
+      state = silent_state(root)
+      write_history(state, root)
+
+      assert {:messages, history, state} =
+               ClaudeSDK.translate_outbound(
+                 request(1, "session/load", %{"sessionId" => @uuid, "cwd" => root}),
+                 state
+               )
+
+      assert [_ | _] = history
+      assert Enum.all?(history, &(&1["method"] == "session/update"))
+      start = Map.fetch!(state.pending_starts, @uuid)
+      assert %{id: 1} = start.request
+
+      assert {:skip, state} =
+               ClaudeStart.frame(state, @uuid, ClaudeStart.control_success(start.init_id))
+
+      assert {:messages, [%{"id" => 1, "result" => %{"sessionId" => @uuid}} | _], state} =
+               ClaudeStart.frame(state, @uuid, ClaudeStart.control_success(start.settings_id))
+
+      assert {:ok, _} = ClaudeSDK.shutdown(state)
+    end
+
+    test "a resume refused over settings keeps the stored history", %{root: root} do
+      state = silent_state(root)
+      transcript = write_history(state, root)
+
+      assert {:ok, :pending, state} =
+               ClaudeSDK.translate_outbound(
+                 request(1, "session/resume", %{"sessionId" => @uuid, "cwd" => root}),
+                 state
+               )
+
+      start = Map.fetch!(state.pending_starts, @uuid)
+
+      report =
+        ClaudeStart.control_success(start.settings_id, %{
+          "errors" => [%{"file" => "/x/settings.json", "path" => "", "message" => "Invalid"}]
+        })
+
+      assert {:messages, [%{"id" => 1, "error" => _}], state} =
+               ClaudeStart.frame(state, @uuid, report)
+
+      refute Map.has_key?(state.session_processes, @uuid)
+      assert File.exists?(transcript)
       assert {:ok, _} = ClaudeSDK.shutdown(state)
     end
   end
@@ -306,8 +498,11 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
     test "session/new fails when the CLI refuses to start", %{root: root} do
       cli = Path.join(root, "claude")
 
+      # Reads the first request before refusing, so the adapter's writes
+      # always reach a live process.
       File.write!(cli, """
       #!/bin/sh
+      IFS= read -r _line
       echo "Error: this launch names MCP servers, which your administrator has disabled" >&2
       exit 1
       """)

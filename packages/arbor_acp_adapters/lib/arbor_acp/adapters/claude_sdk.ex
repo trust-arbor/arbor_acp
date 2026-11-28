@@ -126,6 +126,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     session/cancel
   )
 
+  # Start confirmation; see hold_start_reply/3.
+  @start_methods ~w(session/new session/load session/resume)
+  @start_output_lines 6
+  @start_output_bytes 400
+  @start_timeout_ms 60_000
+  @settings_error_limit 20
+  @settings_error_bytes 1_000
+
   defstruct [
     :session_id,
     # Claude Code's own session UUID (from the stream-json `init` event). Kept
@@ -472,6 +480,21 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
             end
           end)
 
+        # A session that exits before its start was confirmed never became
+        # usable: the client was not given its id, so nothing but the failure
+        # is delivered. A failure reported in the last lines is the reason.
+        {messages, state} =
+          case Map.get(state.pending_starts, session_id) do
+            nil ->
+              {messages, state}
+
+            start ->
+              case start_outcome(start) do
+                {:error, message, data} -> fail_pending_start(state, session_id, message, data)
+                _confirmed_or_pending -> {[], state}
+              end
+          end
+
         {cancelled, state} = cleanup_session(state, session_id)
         adapter_messages(messages ++ cancelled, state)
 
@@ -489,6 +512,28 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         adapter_messages(messages, state)
 
       nil ->
+        {:skip, state}
+    end
+  end
+
+  # Claude Code neither confirmed the start nor exited: it is hung, or it
+  # ignored a control request. The request must not wait forever.
+  def handle_adapter_message({:claude_start_timeout, session_id, init_id}, state) do
+    case Map.get(state.pending_starts, session_id) do
+      %{init_id: ^init_id} ->
+        state = switch_session(state, session_id)
+
+        {failed, state} =
+          fail_pending_start(
+            state,
+            session_id,
+            "Claude Code did not confirm the session start in time"
+          )
+
+        {cancelled, state} = close_unstarted_session(state, session_id)
+        adapter_messages(failed ++ cancelled, state)
+
+      _settled_or_replaced ->
         {:skip, state}
     end
   end
@@ -1493,11 +1538,13 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   # Replacing a process whose start a client is still waiting on would leave
   # that request unanswered.
   defp start_session_process(session_id, cwd, params, kind, state) do
-    case Map.get(state.pending_starts, session_id) do
-      %{request: %{}} -> {:error, "Claude session is still starting", state}
-      _none_or_unrequested -> do_start_session_process(session_id, cwd, params, kind, state)
-    end
+    if start_requested?(state, session_id),
+      do: {:error, "Claude session is still starting", state},
+      else: do_start_session_process(session_id, cwd, params, kind, state)
   end
+
+  defp start_requested?(state, session_id),
+    do: match?(%{request: %{}}, Map.get(state.pending_starts, session_id))
 
   defp do_start_session_process(session_id, cwd, _params, kind, state) do
     had_home? = Map.has_key?(state.session_homes, session_id)
@@ -1723,6 +1770,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         else: get_in(state.session_processes, [session_id, :fields]) || %{}
 
     cond do
+      start_requested?(state, session_id) ->
+        {:error, "Claude session is still starting"}
+
       Map.get(fields, :pending_prompt_id) ->
         {:error, "Claude session has an active prompt"}
 
@@ -1824,7 +1874,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
                 settings: :pending,
                 request: nil,
                 held: [],
-                output: []
+                output: [],
+                # The bridge hands this message to handle_adapter_message/2.
+                timer:
+                  Process.send_after(
+                    self(),
+                    {:claude_start_timeout, session_id, request_id},
+                    Keyword.get(state.opts, :start_timeout, @start_timeout_ms)
+                  )
               })
         }
 
@@ -1883,7 +1940,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           state
           | port: if(state.port == handle, do: nil, else: state.port),
             session_processes: processes,
-            pending_starts: Map.delete(state.pending_starts, session_id)
+            pending_starts: drop_start(state.pending_starts, session_id)
         }
         |> refresh_cleanup_result()
 
@@ -1925,10 +1982,6 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   # `fork_session/2`, which must return its result at once; its start is still
   # checked, and a fork that fails to start is closed.
 
-  @start_methods ~w(session/new session/load session/resume)
-  @start_output_lines 6
-  @start_output_bytes 400
-
   defp hold_start_reply(result, %{"id" => id, "method" => method}, before)
        when method in @start_methods do
     state = elem(result, tuple_size(result) - 1)
@@ -1945,7 +1998,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       {[_ | _] = fresh, _other} ->
         put_elem(result, tuple_size(result) - 1, %{
           state
-          | pending_starts: Map.drop(state.pending_starts, fresh)
+          | pending_starts: Enum.reduce(fresh, state.pending_starts, &drop_start(&2, &1))
         })
 
       _no_start ->
@@ -2010,11 +2063,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         # Claude Code explains a refused start in plain text on stderr, which
         # shares this stream. Keep the tail for the error the client gets.
         {:error, _not_json} ->
-          text = line |> String.trim() |> String.slice(0, @start_output_bytes)
-
-          if text == "",
-            do: start,
-            else: %{start | output: Enum.take(start.output ++ [text], -@start_output_lines)}
+          case printable(line, @start_output_bytes) do
+            "" -> start
+            text -> %{start | output: Enum.take(start.output ++ [text], -@start_output_lines)}
+          end
       end
 
     %{state | pending_starts: Map.put(starts, session_id, start)}
@@ -2031,21 +2083,41 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   # skipped files, so the start proceeds as it did before this check existed.
   defp settings_outcome(%{"subtype" => "error"}), do: :ok
 
-  defp settings_outcome(%{"response" => %{"errors" => [_ | _] = errors}}) do
-    errors =
-      for %{} = error <- errors do
+  # Any report of skipped files fails the start, whatever its shape: an entry
+  # this code cannot read still means a settings file is not in force.
+  defp settings_outcome(%{"response" => %{"errors" => errors}})
+       when errors not in [nil, [], %{}] do
+    entries =
+      for error <- errors |> List.wrap() |> Enum.take(@settings_error_limit) do
+        error = if is_map(error), do: error, else: %{"message" => inspect(error)}
+
         Map.new(["file", "path", "message"], fn key ->
-          {key, if(is_binary(error[key]), do: error[key], else: "")}
+          value = if is_binary(error[key]), do: error[key], else: ""
+          {key, printable(value, @settings_error_bytes)}
         end)
       end
 
-    if errors == [], do: :ok, else: {:skipped, errors}
+    {:skipped, entries}
   end
 
   defp settings_outcome(_response), do: :ok
 
-  defp control_error_text(%{"error" => error}) when is_binary(error) and error != "", do: error
+  defp control_error_text(%{"error" => error}) when is_binary(error) and error != "",
+    do: printable(error, @settings_error_bytes)
+
   defp control_error_text(_response), do: "no reason given"
+
+  # Text from the Claude process, made safe to put in a JSON message: valid
+  # UTF-8, trimmed, and at most `limit` bytes.
+  defp printable(text, limit) do
+    text = text |> String.replace_invalid("?") |> String.trim()
+
+    if byte_size(text) <= limit do
+      text
+    else
+      text |> binary_part(0, limit) |> String.replace_invalid("") |> Kernel.<>("...")
+    end
+  end
 
   defp start_outcome(%{init: {:error, message}}), do: {:error, message, nil}
 
@@ -2088,7 +2160,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
             {:skip, %{state | pending_starts: Map.put(state.pending_starts, session_id, start)}}
 
           :ok ->
-            state = %{state | pending_starts: Map.delete(state.pending_starts, session_id)}
+            state = %{state | pending_starts: drop_start(state.pending_starts, session_id)}
 
             reply =
               case start.request do
@@ -2100,7 +2172,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
           {:error, message, data} ->
             {failed, state} = fail_pending_start(state, session_id, message, data)
-            {cancelled, state} = cleanup_session(state, session_id)
+            {cancelled, state} = close_unstarted_session(state, session_id)
             adapter_messages(failed ++ cancelled, state)
         end
     end
@@ -2109,12 +2181,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   # Answers the request a start was holding, if any, and forgets the start.
   # Updates held for the session are dropped: it never became usable.
   defp fail_pending_start(state, session_id, message \\ nil, data \\ nil) do
-    case Map.pop(state.pending_starts, session_id) do
-      {nil, _starts} ->
+    case Map.get(state.pending_starts, session_id) do
+      nil ->
         {[], state}
 
-      {start, starts} ->
-        state = %{state | pending_starts: starts}
+      start ->
+        state = %{state | pending_starts: drop_start(state.pending_starts, session_id)}
 
         message =
           message ||
@@ -2128,6 +2200,25 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           %{id: id} -> {[Envelope.error(id, -32_603, message, data)], state}
         end
     end
+  end
+
+  defp drop_start(starts, session_id) do
+    case Map.pop(starts, session_id) do
+      {%{timer: timer}, starts} ->
+        _ = Process.cancel_timer(timer)
+        starts
+
+      {_none, starts} ->
+        starts
+    end
+  end
+
+  # Closes a session whose start failed while its process is still running.
+  # Its stored history is kept: a `session/load` or `session/resume` that is
+  # refused over settings must be retryable once the settings are fixed.
+  defp close_unstarted_session(state, session_id) do
+    {messages, state} = cleanup_session(state, session_id, false)
+    {messages, release_session_home(state, session_id)}
   end
 
   defp inbound_to_adapter_message({:messages, messages, state}, _handle),
