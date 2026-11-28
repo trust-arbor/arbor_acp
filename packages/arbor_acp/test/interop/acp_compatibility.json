@@ -150,7 +150,7 @@
       },
       {
         "id": "glm-acp-agent",
-        "version": "1.18.0"
+        "version": "1.19.0"
       },
       {
         "id": "goose",
@@ -162,7 +162,7 @@
       },
       {
         "id": "harn",
-        "version": "0.10.203"
+        "version": "0.10.204"
       },
       {
         "id": "junie",
@@ -226,11 +226,11 @@
       },
       {
         "id": "qoder",
-        "version": "1.1.100"
+        "version": "1.1.101"
       },
       {
         "id": "qwen-code",
-        "version": "0.28.7"
+        "version": "0.29.0"
       },
       {
         "id": "sigit",
