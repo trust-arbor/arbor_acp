@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.0-rc.7 — 2026-12-03
+
+- Require ArborACP 1.0.0-rc.7, whose client serves MCP-over-ACP requests sent during session setup. No adapter changes.
+
 ## 1.0.0-rc.6 — 2026-11-29
 
 - Require ArborACP 1.0.0-rc.6, whose bridge calls `fork_session/3`, so a Claude `session/fork` is answered only once Claude Code has confirmed the start. Require ArborRPC 1.0.0-rc.5 for its fix to large writes closing the child.

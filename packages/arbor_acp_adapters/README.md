@@ -7,7 +7,7 @@ published candidate or a local source checkout.
 Optional Claude Code, Codex, Pi and ZCode adapters, under
 `Arbor.ACP.Adapters.*`. This package depends on core ACP and RPC.
 
-Version `1.0.0-rc.6` is the candidate for downstream migration testing. The original
+Version `1.0.0-rc.7` is the candidate for downstream migration testing. The original
 `2.0.0-rc.1` candidate is retired, with its archive and tag preserved. Stable
 qualification and the continuous 48-hour soak remain incomplete. See the
 [ExMCP migration guide](https://github.com/trust-arbor/arbor_mcp/blob/master/docs/guides/MIGRATING_V1_TO_V2.md).
@@ -31,11 +31,11 @@ the [RPC source-build policy](https://github.com/trust-arbor/arbor_rpc#source-bu
 ## Installation
 
 ```elixir
-{:arbor_acp_adapters, "== 1.0.0-rc.6"}
+{:arbor_acp_adapters, "== 1.0.0-rc.7"}
 ```
 
 Run `mix deps.get`. The declared core/RPC dependencies resolve normally from Hex.
-An explicit prerelease range such as `~> 1.0.0-rc.6` also selects this candidate;
+An explicit prerelease range such as `~> 1.0.0-rc.7` also selects this candidate;
 exact pins and a committed lockfile make downstream reports reproducible.
 
 ## First adapted session
