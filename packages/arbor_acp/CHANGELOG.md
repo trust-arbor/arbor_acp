@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix: the client serves MCP-over-ACP requests that the agent sends while it handles the `session/new`, `session/load`, `session/resume` or `session/fork` call that declares the server. They were answered with `-32602` `"Unknown MCP server"` until that call returned, so an agent that connects its MCP servers during session setup, such as claude-agent-acp, could not use them. This follows the MCP-over-ACP RFD ("An agent may invoke tools or discover the server before returning the ACP session ID"). A request made during a load or resume belongs to that session. One made during `session/new` or `session/fork` has `session_id: nil` in the provider context and moves to the new session when the call succeeds. A failed setup, or a close of that session, answers it with the request-cancelled error.
+- **Contract:** `c:Arbor.ACP.Client.Handler.handle_mcp_request/4` and the context given to a module or pid provider may receive a `nil` session id, for a request made during `session/new` or `session/fork`. That callback keeps `nil` after the session opens.
+
 ## 1.0.0-rc.6 — 2026-11-29
 
 - Require ArborRPC 1.0.0-rc.5. It fixes a child being closed with `{:cleanup_failed, :helper_failure, {:error, :backpressure}}` when the once-a-second helper heartbeat met a large write that was still draining, which sustained writes near the frame limit triggered within about a second. It also holds an agent back when its output outruns the reader, where 1.0.0-rc.4 closed the connection with `:queue_frame_limit` once more than 1,024 frames were waiting; a burst of session updates now arrives complete. See the ArborRPC changelog for the remaining changes.

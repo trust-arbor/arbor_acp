@@ -197,6 +197,10 @@ defmodule Arbor.ACP.Client.Handler do
   element: `{:ok, json, state}`, `{:mcp_error, error_map, state}`, or
   `{:error, reason, state}`.
 
+  The agent may send requests while it handles the setup call that declares
+  the server. `session_id` is then the session being loaded or resumed, or
+  `nil` during `session/new` and `session/fork`, before the session has an id.
+
   Callbacks run concurrently with each other and with the client's other
   handler callbacks. The client handler has no stateful mode. Return `state`
   unchanged. A changed state is a contract violation: it is logged at error
@@ -208,7 +212,7 @@ defmodule Arbor.ACP.Client.Handler do
   stopped. A late result is not delivered. The design note is
   `docs/MCP_OVER_ACP.md`.
   """
-  @callback handle_mcp_request(session_id :: String.t(), request :: map(), map(), state()) ::
+  @callback handle_mcp_request(session_id :: String.t() | nil, request :: map(), map(), state()) ::
               {:ok, term(), state()}
               | {:mcp_error, map(), state()}
               | {:error, term(), state()}

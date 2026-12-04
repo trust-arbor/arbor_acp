@@ -327,7 +327,69 @@ defmodule Arbor.ACP.ClientMcpTest do
     refute_outbound(ctx)
   end
 
-  test "answers unknown, pending, and gone servers with an outer error" do
+  test "serves a request sent during session/new and keeps it in flight once the session opens" do
+    provider = provider_loop(self())
+    ctx = boot(mcp_providers: %{"tools" => provider})
+
+    task =
+      Task.async(fn ->
+        Client.new_session(ctx.client, "/tmp", mcp_servers: [acp("Tools", "tools")])
+      end)
+
+    request = await_frame()
+    id = agent_mcp(ctx, "tools", "early", "server/discover")
+    assert_receive {:provider, ref, %{session_id: nil} = context, _params}
+
+    assert {:error, :unknown_mcp_request} =
+             Client.mcp_notify(ctx.client, "tools", "early", "notifications/progress",
+               token: context.token,
+               session_id: "sess-1"
+             )
+
+    assert :ok =
+             Client.mcp_notify(ctx.client, "tools", "early", "notifications/progress",
+               token: context.token
+             )
+
+    assert %{"method" => "mcp/message"} = await_frame()
+    send_result(ctx.outbound, request["id"], %{"sessionId" => "sess-1"})
+    assert {:ok, _} = Task.await(task, 5_000)
+
+    assert :ok =
+             Client.mcp_notify(ctx.client, "tools", "early", "notifications/progress",
+               token: context.token,
+               session_id: "sess-1"
+             )
+
+    assert %{"method" => "mcp/message"} = await_frame()
+    send(provider, {:reply, ref, {:ok, %{"ok" => true}}})
+    assert %{"id" => ^id, "result" => %{"result" => %{"ok" => true}}} = await_frame()
+  end
+
+  test "serves a request sent during the first session/load on a connection" do
+    ctx =
+      boot(
+        handler: McpHandler,
+        handler_opts: [test_pid: self()],
+        mcp_providers: %{"app" => :handler}
+      )
+
+    task =
+      Task.async(fn ->
+        Client.load_session(ctx.client, "sess-load", "/tmp", mcp_servers: [acp("App", "app")])
+      end)
+
+    request = await_frame()
+    assert request["method"] == "session/load"
+    id = agent_mcp(ctx, "app", "discover", "tools/list")
+    assert_receive {:handler_mcp, "sess-load", %{"method" => "tools/list"}, _context}
+    assert %{"id" => ^id, "result" => %{"result" => %{"tools" => []}}} = await_frame()
+
+    send_result(ctx.outbound, request["id"], %{})
+    assert {:ok, _} = Task.await(task, 5_000)
+  end
+
+  test "a failed setup cancels the requests it served and drops their late results" do
     provider = provider_loop(self())
     ctx = boot(mcp_providers: %{"tools" => provider})
 
@@ -338,9 +400,269 @@ defmodule Arbor.ACP.ClientMcpTest do
 
     request = await_frame()
     id = agent_mcp(ctx, "tools", "early", "tools/list")
+    assert_receive {:provider, ref, _context, _params}
+    send_error(ctx.outbound, request["id"], -32_603, "nope")
+    assert_cancelled(await_frame(), id)
+    assert {:error, %{"message" => "nope"}} = Task.await(task, 5_000)
+
+    send(provider, {:reply, ref, {:ok, %{"late" => true}}})
+    assert_receive {:provider_replied, ^ref}
+    :sys.get_state(ctx.client)
+    refute_outbound(ctx)
+
+    id = agent_mcp(ctx, "tools", "after", "tools/list")
     assert_unknown_server(await_frame(), id)
+  end
+
+  test "serves a request sent during session/fork and closes it with the forked session" do
+    provider = provider_loop(self())
+
+    ctx =
+      boot(close: false, mcp_providers: %{"tools" => provider, "forked" => provider_loop(self())})
+
+    open_session(ctx, [acp("Tools", "tools")])
+
+    task =
+      Task.async(fn ->
+        Client.fork_session(ctx.client, "sess-1", "/tmp", mcp_servers: [acp("Fork", "forked")])
+      end)
+
+    request = await_frame()
+    assert request["method"] == "session/fork"
+    id = agent_mcp(ctx, "forked", "early", "tools/list")
+    assert_receive {:provider, _ref, %{session_id: nil, server_id: "forked"}, _params}
+
+    parent_id = agent_mcp(ctx, "tools", "parent", "tools/list")
+    assert_receive {:provider, _ref, %{session_id: "sess-1", server_id: "tools"}, _params}
+
+    send_result(ctx.outbound, request["id"], %{"sessionId" => "sess-fork"})
+    assert {:ok, %{"sessionId" => "sess-fork"}} = Task.await(task, 5_000)
+
+    assert :ok = Client.end_session(ctx.client, "sess-fork")
+    assert_cancelled(await_frame(), id)
+    refute_outbound(ctx)
+
+    assert :ok = Client.end_session(ctx.client, "sess-1")
+    assert_cancelled(await_frame(), parent_id)
+  end
+
+  test "a failed session/fork cancels the requests it served and keeps the parent's" do
+    provider = provider_loop(self())
+    ctx = boot(mcp_providers: %{"tools" => provider, "forked" => provider_loop(self())})
+    open_session(ctx, [acp("Tools", "tools")])
+
+    task =
+      Task.async(fn ->
+        Client.fork_session(ctx.client, "sess-1", "/tmp", mcp_servers: [acp("Fork", "forked")])
+      end)
+
+    request = await_frame()
+    id = agent_mcp(ctx, "forked", "early", "tools/list")
+    assert_receive {:provider, _ref, %{server_id: "forked"}, _params}
+    parent_id = agent_mcp(ctx, "tools", "parent", "tools/list")
+    assert_receive {:provider, parent_ref, %{server_id: "tools"}, _params}
+
+    send_error(ctx.outbound, request["id"], -32_603, "nope")
+    assert_cancelled(await_frame(), id)
+    assert {:error, %{"message" => "nope"}} = Task.await(task, 5_000)
+
+    send(provider, {:reply, parent_ref, {:ok, %{"ok" => true}}})
+    assert %{"id" => ^parent_id, "result" => %{"result" => %{"ok" => true}}} = await_frame()
+  end
+
+  test "serves a server that a session/resume adds to a live session" do
+    provider = provider_loop(self())
+    ctx = boot(mcp_providers: %{"tools" => provider, "docs" => provider})
+    open_session(ctx, [acp("Tools", "tools")])
+
+    task =
+      Task.async(fn ->
+        Client.resume_session(ctx.client, "sess-1", "/tmp",
+          mcp_servers: [acp("Tools", "tools"), acp("Docs", "docs")]
+        )
+      end)
+
+    request = await_frame()
+    assert request["method"] == "session/resume"
+    id = agent_mcp(ctx, "docs", "early", "tools/list")
+    assert_receive {:provider, ref, %{session_id: "sess-1", server_id: "docs"}, _params}
+
     send_result(ctx.outbound, request["id"], %{"sessionId" => "sess-1"})
     assert {:ok, _} = Task.await(task, 5_000)
+
+    send(provider, {:reply, ref, {:ok, %{"ok" => true}}})
+    assert %{"id" => ^id, "result" => %{"result" => %{"ok" => true}}} = await_frame()
+  end
+
+  test "end_session during the first session/load cancels the requests it served" do
+    provider = provider_loop(self())
+    ctx = boot(close: false, mcp_providers: %{"tools" => provider})
+
+    task =
+      Task.async(fn ->
+        Client.load_session(ctx.client, "sess-load", "/tmp", mcp_servers: [acp("Tools", "tools")])
+      end)
+
+    request = await_frame()
+    assert request["method"] == "session/load"
+    id = agent_mcp(ctx, "tools", "early", "tools/list")
+    assert_receive {:provider, ref, %{session_id: "sess-load"}, _params}
+
+    assert :ok = Client.end_session(ctx.client, "sess-load")
+    assert_cancelled(await_frame(), id)
+
+    id = agent_mcp(ctx, "tools", "after-close", "tools/list")
+    assert_unknown_server(await_frame(), id)
+
+    send(provider, {:reply, ref, {:ok, %{"late" => true}}})
+    assert_receive {:provider_replied, ^ref}
+    send_result(ctx.outbound, request["id"], %{})
+    assert {:error, {:invalid_params, :mcp_server_id_in_use}} = Task.await(task, 5_000)
+    refute_outbound(ctx)
+    assert :sys.get_state(ctx.client).mcp.requests == %{}
+  end
+
+  test "a request that times out during session/new is answered and the session still opens" do
+    provider = provider_loop(self())
+    ctx = boot(mcp_providers: %{"tools" => provider}, handler_request_timeout: 300)
+
+    task =
+      Task.async(fn ->
+        Client.new_session(ctx.client, "/tmp", mcp_servers: [acp("Tools", "tools")])
+      end)
+
+    request = await_frame()
+    id = agent_mcp(ctx, "tools", "slow", "tools/list")
+    assert_receive {:provider, slow_ref, %{session_id: nil}, _params}
+    assert_provider_unavailable(await_frame(), id)
+    assert :sys.get_state(ctx.client).mcp.requests == %{}
+    send(provider, {:reply, slow_ref, {:ok, %{"late" => true}}})
+    assert_receive {:provider_replied, ^slow_ref}
+
+    send_result(ctx.outbound, request["id"], %{"sessionId" => "sess-1"})
+    assert {:ok, _} = Task.await(task, 5_000)
+
+    id = agent_mcp(ctx, "tools", "next", "tools/list")
+    assert_receive {:provider, ref, %{session_id: "sess-1"}, _params}
+    send(provider, {:reply, ref, {:ok, %{"ok" => true}}})
+    assert %{"id" => ^id, "result" => %{"result" => %{"ok" => true}}} = await_frame()
+  end
+
+  test "a handler callback queued during session/new runs with a nil session after it opens" do
+    ctx = boot_blocked_handler()
+
+    task =
+      Task.async(fn ->
+        Client.new_session(ctx.client, "/tmp", mcp_servers: [acp("App", "app")])
+      end)
+
+    request = await_frame()
+    assert request["method"] == "session/new"
+    id = agent_mcp(ctx, "app", "queued", "inner")
+    await_mcp_admitted(ctx)
+
+    send_result(ctx.outbound, request["id"], %{"sessionId" => "sess-1"})
+    assert {:ok, _} = Task.await(task, 5_000)
+
+    send(ctx.update_pid, :release_update)
+    assert_receive {:session_updated, 1}
+    assert_receive {:handler_mcp, nil, %{"method" => "inner"}, %{session_id: nil}}
+    assert %{"id" => ^id, "result" => %{"result" => %{"inner" => true}}} = await_frame()
+  end
+
+  test "a handler callback queued during a failed session/new does not start" do
+    ctx = boot_blocked_handler()
+
+    task =
+      Task.async(fn ->
+        Client.new_session(ctx.client, "/tmp", mcp_servers: [acp("App", "app")])
+      end)
+
+    request = await_frame()
+    id = agent_mcp(ctx, "app", "queued", "inner")
+    await_mcp_admitted(ctx)
+
+    send_error(ctx.outbound, request["id"], -32_603, "nope")
+    assert_cancelled(await_frame(), id)
+    assert {:error, %{"message" => "nope"}} = Task.await(task, 5_000)
+
+    send(ctx.update_pid, :release_update)
+    assert_receive {:session_updated, 1}
+    # The runner has taken the queued request off its mailbox once it answers.
+    handler_runner(ctx)
+    refute_receive {:handler_mcp, _session_id, _request, _context}, 200
+  end
+
+  test "a load closed before it returns answers unknown server even when its provider died" do
+    provider = provider_loop(self())
+    ctx = boot(close: false, mcp_providers: %{"tools" => provider})
+
+    task =
+      Task.async(fn ->
+        Client.load_session(ctx.client, "sess-load", "/tmp", mcp_servers: [acp("Tools", "tools")])
+      end)
+
+    request = await_frame()
+    assert :ok = Client.end_session(ctx.client, "sess-load")
+
+    monitor = Process.monitor(provider)
+    Process.exit(provider, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^provider, :killed}
+
+    id = agent_mcp(ctx, "tools", "stale", "tools/list")
+    assert_unknown_server(await_frame(), id)
+
+    send_result(ctx.outbound, request["id"], %{})
+    assert {:error, {:invalid_params, :mcp_server_id_in_use}} = Task.await(task, 5_000)
+  end
+
+  test "a resume after end_session serves during setup and an earlier load serves nothing" do
+    provider = provider_loop(self())
+    ctx = boot(close: false, mcp_providers: %{"tools" => provider, "fresh" => provider})
+    open_session(ctx, [])
+
+    task_a =
+      Task.async(fn ->
+        Client.load_session(ctx.client, "sess-1", "/tmp", mcp_servers: [acp("Tools", "tools")])
+      end)
+
+    request_a = await_frame()
+    assert request_a["method"] == "session/load"
+    assert :ok = Client.end_session(ctx.client, "sess-1")
+
+    task_b =
+      Task.async(fn ->
+        Client.resume_session(ctx.client, "sess-1", "/tmp", mcp_servers: [acp("Fresh", "fresh")])
+      end)
+
+    request_b = await_frame()
+    assert request_b["method"] == "session/resume"
+
+    id = agent_mcp(ctx, "fresh", "early", "server/discover")
+    assert_receive {:provider, ref, %{session_id: "sess-1", server_id: "fresh"}, _params}
+
+    stale_id = agent_mcp(ctx, "tools", "stale-1", "tools/list")
+    assert_unknown_server(await_frame(), stale_id)
+
+    send_result(ctx.outbound, request_b["id"], %{"sessionId" => "sess-1"})
+    assert {:ok, _} = Task.await(task_b, 5_000)
+
+    stale_id = agent_mcp(ctx, "tools", "stale-2", "tools/list")
+    assert_unknown_server(await_frame(), stale_id)
+
+    send_result(ctx.outbound, request_a["id"], %{})
+    assert {:error, {:invalid_params, :mcp_server_id_in_use}} = Task.await(task_a, 5_000)
+
+    send(provider, {:reply, ref, {:ok, %{"ok" => true}}})
+    assert %{"id" => ^id, "result" => %{"result" => %{"ok" => true}}} = await_frame()
+    assert :sys.get_state(ctx.client).mcp.requests == %{}
+    refute_outbound(ctx)
+  end
+
+  test "answers unknown and gone servers with an outer error" do
+    provider = provider_loop(self())
+    ctx = boot(mcp_providers: %{"tools" => provider})
+    open_session(ctx, [acp("Tools", "tools")])
 
     id = agent_mcp(ctx, "missing", "r1", "tools/list")
     assert_unknown_server(await_frame(), id)
@@ -1417,6 +1739,23 @@ defmodule Arbor.ACP.ClientMcpTest do
     %{client: client, outbound: outbound, peer: peer}
   end
 
+  # A client whose handler runner is held inside a session update, so the
+  # next handler callback stays queued until `update_pid` is released.
+  defp boot_blocked_handler do
+    ctx =
+      boot(
+        handler: McpHandler,
+        handler_opts: [test_pid: self(), block_updates: true],
+        mcp_providers: %{"app" => :handler},
+        handler_request_timeout: 60_000
+      )
+
+    open_session(ctx, [], "sess-0")
+    send_session_chunk(ctx, "sess-0")
+    assert_receive {:update_blocking, update_pid}
+    Map.put(ctx, :update_pid, update_pid)
+  end
+
   defp maybe_opt(opts, source, key) do
     case Keyword.fetch(source, key) do
       {:ok, value} -> Keyword.put(opts, key, value)
@@ -1648,6 +1987,7 @@ defmodule Arbor.ACP.ClientMcpTest do
         receive do
           {:reply, ^ref, outcome} ->
             send(context.client, {:acp_mcp_provider_result, ref, outcome})
+            send(parent, {:provider_replied, ref})
         end
 
         provider_loop(parent, nil)

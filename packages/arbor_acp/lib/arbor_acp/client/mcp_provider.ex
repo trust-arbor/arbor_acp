@@ -7,7 +7,8 @@ defmodule Arbor.ACP.Client.McpProvider do
   can stop it without blocking other handler work. `context` includes
   `:client`, `:session_id`, `:server_id`, `:request_id`, and `:token`. Pass
   `:token` to `Arbor.ACP.Client.mcp_notify/5`. `request` is the validated
-  `mcp/message` params.
+  `mcp/message` params. `:session_id` is `nil` for a request the agent sends
+  during `session/new` or `session/fork`, before the session has an id.
 
   Return `{:ok, json}`, `{:mcp_error, error_map}`, or `{:error, reason}`.
   The design note is `docs/MCP_OVER_ACP.md`.

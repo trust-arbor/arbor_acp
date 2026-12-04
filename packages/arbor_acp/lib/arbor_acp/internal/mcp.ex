@@ -12,6 +12,15 @@ defmodule Arbor.ACP.Internal.Mcp do
   # omits its server list is tracked the same way and does not reserve or
   # replace ids.
   #
+  # A pending id already serves requests: the agent may use a server while it
+  # handles the setup call that declares it (MCP-over-ACP RFD, "Declaring a
+  # server"). Such a request belongs to the session the call is for, or to no
+  # session yet for session/new and session/fork. An aborted call drops it; a
+  # committed one keeps it in flight under the bound session. A call that
+  # started before its session's latest close serves nothing: its pending ids
+  # take no request, and a later call for that session serves its own ids
+  # even while the earlier one is still in flight.
+  #
   # Closing a session bumps that session's epoch and drops its in-flight MCP
   # requests immediately. Calls that already started record the epoch from
   # before the bump and may restore or register the session only when it is
@@ -38,7 +47,7 @@ defmodule Arbor.ACP.Internal.Mcp do
             lifecycle: %{}
 
   @type entry :: %{
-          required(:session_id) => String.t(),
+          required(:session_id) => String.t() | nil,
           required(:server_id) => String.t(),
           required(:request_id) => String.t(),
           required(:outer_id) => integer() | String.t(),
@@ -161,9 +170,10 @@ defmodule Arbor.ACP.Internal.Mcp do
   @spec abort(t(), term()) :: {t(), [entry()]}
   def abort(%__MODULE__{} = table, token) do
     sessions = Enum.uniq(sessions_held(table, token) ++ lifecycle_sessions(table, token))
+    {table, dropped} = drop_requests(table, pending_ids(table, token))
     table = table |> clear_pending(token) |> finish_lifecycle_token(token)
 
-    Enum.reduce(sessions, {table, []}, fn session_id, {table, acc} ->
+    Enum.reduce(sessions, {table, dropped}, fn session_id, {table, acc} ->
       {table, dropped} = settle_closed(table, session_id)
       {table, acc ++ dropped}
     end)
@@ -171,7 +181,7 @@ defmodule Arbor.ACP.Internal.Mcp do
 
   @spec commit_new(t(), term(), String.t(), [String.t()]) :: t()
   def commit_new(%__MODULE__{} = table, token, session_id, ids) when is_list(ids) do
-    table = clear_pending(table, token)
+    table = table |> claim_requests(pending_ids(table, token), session_id) |> clear_pending(token)
     table = bind_ids(table, session_id, ids)
     owned = Enum.filter(ids, &owned_by?(table, session_id, &1))
     table |> put_session(session_id, owned, :union) |> accept_epoch(session_id)
@@ -180,10 +190,17 @@ defmodule Arbor.ACP.Internal.Mcp do
   @spec commit_existing(t(), term(), String.t(), [String.t()]) :: {t(), [entry()]}
   def commit_existing(%__MODULE__{} = table, token, session_id, ids) when is_list(ids) do
     stale? = token_stale?(table, session_id, token)
+
+    # A stale call's pending ids are forgotten, so nothing may stay in flight
+    # on them. `track/3` already refuses them once the call is stale.
+    {table, orphaned} =
+      if stale?, do: drop_requests(table, pending_ids(table, token)), else: {table, []}
+
     table = table |> clear_pending(token) |> finish_lifecycle(session_id, token)
 
     if stale? do
-      settle_closed(table, session_id)
+      {table, dropped} = settle_closed(table, session_id)
+      {table, orphaned ++ dropped}
     else
       removed = MapSet.difference(servers_for(table, session_id), MapSet.new(ids))
       {table, dropped} = drop_servers(table, removed)
@@ -221,7 +238,8 @@ defmodule Arbor.ACP.Internal.Mcp do
   @spec release_session(t(), String.t()) :: {t(), [entry()]}
   def release_session(%__MODULE__{} = table, session_id) do
     table = bump_epoch(table, session_id)
-    {table, dropped} = drop_requests(table, servers_for(table, session_id))
+    ids = MapSet.union(servers_for(table, session_id), pending_for(table, session_id))
+    {table, dropped} = drop_requests(table, ids)
 
     if release_blocked?(table, session_id) do
       {table, dropped}
@@ -231,13 +249,22 @@ defmodule Arbor.ACP.Internal.Mcp do
     end
   end
 
-  @spec session_id(t(), String.t()) :: {:ok, String.t()} | {:error, :pending} | :error
+  # `{:pending, session_id}` names the session a setup call is for, nil for a
+  # session/new or session/fork that has no id yet.
+  @spec session_id(t(), String.t()) ::
+          {:ok, String.t()} | {:pending, String.t() | nil} | :error
   def session_id(%__MODULE__{} = table, server_id) do
     case Map.get(table.servers, server_id) do
       %{owner: {:session, session_id}} -> {:ok, session_id}
-      %{owner: {:pending, _token}} -> {:error, :pending}
+      %{owner: {:pending, _token}} = server -> {:pending, Map.get(server, :for_session)}
       _missing -> :error
     end
+  end
+
+  # True when `server_id` takes a request for `session_id` now. See `serves?/3`.
+  @spec serving?(t(), String.t() | nil, String.t()) :: boolean()
+  def serving?(%__MODULE__{} = table, session_id, server_id) do
+    serves?(table, session_id, server_id)
   end
 
   @spec declared?(t(), String.t(), String.t()) :: boolean()
@@ -263,10 +290,7 @@ defmodule Arbor.ACP.Internal.Mcp do
     key = {server_id, request_id}
 
     cond do
-      not owned_by?(table, session_id, server_id) ->
-        {:error, :unknown_mcp_server}
-
-      doomed?(table, session_id) ->
+      not serves?(table, session_id, server_id) ->
         {:error, :unknown_mcp_server}
 
       Map.has_key?(table.requests, key) or Map.has_key?(table.by_outer, outer_id) ->
@@ -629,6 +653,53 @@ defmodule Arbor.ACP.Internal.Mcp do
 
   defp owned_by?(table, session_id, server_id) do
     match?(%{owner: {:session, ^session_id}}, Map.get(table.servers, server_id))
+  end
+
+  # A bound id serves its session unless a close is waiting on it. A pending
+  # id serves the session its call is for, nil for session/new and
+  # session/fork, unless that call started before the session's latest close.
+  # The close is checked per call, so a load or resume that starts after a
+  # close serves its ids while an earlier call is still in flight.
+  defp serves?(table, session_id, server_id) do
+    case Map.get(table.servers, server_id) do
+      %{owner: {:session, ^session_id}} ->
+        not doomed?(table, session_id)
+
+      %{owner: {:pending, token}, for_session: ^session_id} when is_binary(session_id) ->
+        not token_stale?(table, session_id, token)
+
+      %{owner: {:pending, _token}} = server ->
+        session_id == nil and not Map.has_key?(server, :for_session)
+
+      _other ->
+        false
+    end
+  end
+
+  defp pending_ids(table, token) do
+    for {id, %{owner: {:pending, ^token}}} <- table.servers, into: MapSet.new(), do: id
+  end
+
+  defp pending_for(table, session_id) do
+    for {id, %{owner: {:pending, _token}, for_session: ^session_id}} <- table.servers,
+        into: MapSet.new(),
+        do: id
+  end
+
+  # Requests made during a session/new or session/fork had no session yet.
+  defp claim_requests(table, server_ids, session_id) do
+    requests =
+      Map.new(table.requests, fn
+        {{server_id, _request_id} = key, %{session_id: nil} = entry} ->
+          if MapSet.member?(server_ids, server_id),
+            do: {key, %{entry | session_id: session_id}},
+            else: {key, entry}
+
+        pair ->
+          pair
+      end)
+
+    %{table | requests: requests}
   end
 
   defp drop_servers(table, server_ids) do

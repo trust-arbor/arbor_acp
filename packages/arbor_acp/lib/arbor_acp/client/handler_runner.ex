@@ -572,8 +572,9 @@ defmodule Arbor.ACP.Client.HandlerRunner do
   # disconnect fires. `:handler` and module callbacks run concurrently and
   # do not change handler state. A callback that has not entered after
   # `refuse_mcp/1` does not start. One that is still queued also checks, right
-  # before it enters, that its session is open and its request is still
-  # pending. In-flight workers stay bounded by the client's pending-request cap.
+  # before it enters, that its request is still pending and that its session
+  # is open or still being set up. In-flight workers stay bounded by the
+  # client's pending-request cap.
   defp start_mcp_worker(state, ref, provider, context, params) do
     if mcp_open?(state.mcp_gate) do
       launch_mcp_worker(state, ref, provider, context, params)

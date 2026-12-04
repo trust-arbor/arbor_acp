@@ -106,7 +106,7 @@ defmodule Arbor.ACP.Internal.McpTest do
   test "reserves, binds, reuses, and releases server ids" do
     table = Mcp.new()
     assert {:ok, pending} = Mcp.begin_new(table, "open-1", ["tools"])
-    assert {:error, :pending} = Mcp.session_id(pending, "tools")
+    assert {:pending, nil} = Mcp.session_id(pending, "tools")
     assert {:error, :mcp_server_id_in_use} = Mcp.begin_new(pending, "open-2", ["tools"])
 
     assert {:error, :duplicate_mcp_server_id} = Mcp.begin_new(table, "open-1", ["tools", "tools"])
@@ -121,7 +121,7 @@ defmodule Arbor.ACP.Internal.McpTest do
     assert {:error, :mcp_server_id_in_use} = Mcp.begin_new(bound, "fork-1", ["tools"])
 
     assert {:ok, reused} = Mcp.begin_existing(bound, "session-1", "load-1", ["tools", "docs"])
-    assert {:error, :pending} = Mcp.session_id(reused, "docs")
+    assert {:pending, "session-1"} = Mcp.session_id(reused, "docs")
     assert {:ok, "session-1"} = Mcp.session_id(reused, "tools")
 
     {kept, []} = Mcp.abort(reused, "load-1")
@@ -134,7 +134,7 @@ defmodule Arbor.ACP.Internal.McpTest do
     refute Mcp.declared?(replaced, "session-1", "tools")
     assert Mcp.declared?(replaced, "session-1", "docs")
     assert {:ok, freed} = Mcp.begin_new(replaced, "open-3", ["tools"])
-    assert {:error, :pending} = Mcp.session_id(freed, "tools")
+    assert {:pending, nil} = Mcp.session_id(freed, "tools")
 
     {cleared, []} = Mcp.commit_existing(replaced, "load-3", "session-1", [])
     assert :error = Mcp.session_id(cleared, "docs")
@@ -146,7 +146,7 @@ defmodule Arbor.ACP.Internal.McpTest do
     assert {:ok, keeping} = Mcp.begin_existing(table, "session-1", "keep", ["tools", "extra"])
     assert {:ok, "session-1"} = Mcp.session_id(keeping, "tools")
     assert {:ok, "session-1"} = Mcp.session_id(keeping, "docs")
-    assert {:error, :pending} = Mcp.session_id(keeping, "extra")
+    assert {:pending, "session-1"} = Mcp.session_id(keeping, "extra")
 
     assert {:error, :mcp_server_id_in_use} =
              Mcp.begin_existing(keeping, "session-1", "drop", [])
@@ -226,11 +226,11 @@ defmodule Arbor.ACP.Internal.McpTest do
 
   test "release_session covers an id reserved before the session owns any" do
     {:ok, held} = Mcp.begin_existing(Mcp.new(), "session-1", "load-1", ["tools"])
-    assert {:error, :pending} = Mcp.session_id(held, "tools")
+    assert {:pending, "session-1"} = Mcp.session_id(held, "tools")
 
     {waiting, []} = Mcp.release_session(held, "session-1")
     assert Mcp.release_pending?(waiting, "session-1")
-    assert {:error, :pending} = Mcp.session_id(waiting, "tools")
+    assert {:pending, "session-1"} = Mcp.session_id(waiting, "tools")
     assert {:error, :mcp_server_id_in_use} = Mcp.begin_new(waiting, "open-2", ["tools"])
 
     {released, []} = Mcp.commit_existing(waiting, "load-1", "session-1", ["tools"])
@@ -256,7 +256,7 @@ defmodule Arbor.ACP.Internal.McpTest do
 
     {mid, []} = Mcp.commit_existing(waiting, "load-a", "session-1", ["tools"])
     assert :error = Mcp.session_id(mid, "tools")
-    assert {:error, :pending} = Mcp.session_id(mid, "docs")
+    assert {:pending, "session-1"} = Mcp.session_id(mid, "docs")
     assert Mcp.release_pending?(mid, "session-1")
 
     {done, []} = Mcp.commit_existing(mid, "load-b", "session-1", ["docs"])
@@ -329,8 +329,116 @@ defmodule Arbor.ACP.Internal.McpTest do
   test "closing a session does not cancel a session/new reservation" do
     {:ok, reserved} = Mcp.begin_new(Mcp.new(), "open-1", ["tools"])
     {released, []} = Mcp.release_session(reserved, "session-1")
-    assert {:error, :pending} = Mcp.session_id(released, "tools")
+    assert {:pending, nil} = Mcp.session_id(released, "tools")
     refute Mcp.release_pending?(released, "session-1")
+  end
+
+  test "a load's pending id serves its session, and an abort or a close drops the requests" do
+    {:ok, loading} = Mcp.begin_existing(Mcp.new(), "session-1", "load-1", ["tools"])
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(loading, entry("other", "tools", "req-other", 1), true)
+
+    tracked = track!(loading, "session-1", "tools", "req-1", 1)
+    {bound, []} = Mcp.commit_existing(tracked, "load-1", "session-1", ["tools"])
+    assert %{session_id: "session-1"} = Mcp.lookup(bound, "tools", "req-1")
+
+    {:ok, failing} = Mcp.begin_existing(Mcp.new(), "session-1", "load-2", ["tools"])
+    failing = track!(failing, "session-1", "tools", "req-2", 2)
+    {aborted, dropped} = Mcp.abort(failing, "load-2")
+    assert [%{request_id: "req-2", outer_id: 2}] = dropped
+    assert :error = Mcp.session_id(aborted, "tools")
+
+    {:ok, closing} = Mcp.begin_existing(Mcp.new(), "session-1", "load-3", ["tools"])
+    closing = track!(closing, "session-1", "tools", "req-3", 3)
+    {closed, dropped} = Mcp.release_session(closing, "session-1")
+    assert [%{request_id: "req-3", outer_id: 3}] = dropped
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(closed, entry("session-1", "tools", "req-4", 4), true)
+  end
+
+  test "a session/new reservation serves requests and hands them to the new session" do
+    {:ok, opening} = Mcp.begin_new(Mcp.new(), "open-1", ["tools"])
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(opening, entry("session-1", "tools", "req-early", 1), true)
+
+    tracked = track!(opening, nil, "tools", "req-1", 1)
+    bound = Mcp.commit_new(tracked, "open-1", "session-1", ["tools"])
+    assert %{session_id: "session-1"} = Mcp.lookup(bound, "tools", "req-1")
+    assert {:ok, "session-1"} = Mcp.session_id(bound, "tools")
+
+    {:ok, failing} = Mcp.begin_new(Mcp.new(), "open-2", ["tools"])
+    failing = track!(failing, nil, "tools", "req-2", 2)
+    {aborted, dropped} = Mcp.abort(failing, "open-2")
+    assert [%{request_id: "req-2", outer_id: 2}] = dropped
+    assert aborted == Mcp.new()
+  end
+
+  test "a load that started before a close serves nothing, even after a later call accepts the session" do
+    {:ok, stale} = Mcp.begin_existing(Mcp.new(), "session-1", "load-a", ["tools"])
+    {closed, []} = Mcp.release_session(stale, "session-1")
+    {:ok, resuming} = Mcp.begin_unchanged(closed, "session-1", "resume-b")
+    {accepted, []} = Mcp.finish_unchanged(resuming, "resume-b", "session-1")
+
+    assert {:pending, "session-1"} = Mcp.session_id(accepted, "tools")
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(accepted, entry("session-1", "tools", "req-1", 1), true)
+
+    {done, []} = Mcp.commit_existing(accepted, "load-a", "session-1", ["tools"])
+    assert :error = Mcp.session_id(done, "tools")
+    assert done.requests == %{}
+    assert done.by_outer == %{}
+  end
+
+  test "a load that starts after a close serves its ids while an earlier load is in flight" do
+    {:ok, stale} = Mcp.begin_existing(Mcp.new(), "session-1", "load-a", ["tools"])
+    {closed, []} = Mcp.release_session(stale, "session-1")
+    {:ok, fresh} = Mcp.begin_existing(closed, "session-1", "load-b", ["docs"])
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(fresh, entry("session-1", "tools", "req-stale", 1), true)
+
+    tracked = track!(fresh, "session-1", "docs", "req-1", 2)
+    {bound, []} = Mcp.commit_existing(tracked, "load-b", "session-1", ["docs"])
+    assert %{session_id: "session-1"} = Mcp.lookup(bound, "docs", "req-1")
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(bound, entry("session-1", "tools", "req-stale", 3), true)
+
+    {done, []} = Mcp.commit_existing(bound, "load-a", "session-1", ["tools"])
+    assert %{session_id: "session-1"} = Mcp.lookup(done, "docs", "req-1")
+    assert {:ok, "session-1"} = Mcp.session_id(done, "docs")
+    assert :error = Mcp.session_id(done, "tools")
+  end
+
+  test "a failed load drops requests on its new id and keeps those on a bound id" do
+    table = commit_new(Mcp.new(), "open-1", "session-1", ["tools"])
+    {:ok, loading} = Mcp.begin_existing(table, "session-1", "load-1", ["tools", "docs"])
+    loading = track!(loading, "session-1", "tools", "req-bound", 1)
+    loading = track!(loading, "session-1", "docs", "req-new", 2)
+
+    {aborted, dropped} = Mcp.abort(loading, "load-1")
+    assert [%{request_id: "req-new", outer_id: 2}] = dropped
+    assert %{session_id: "session-1"} = Mcp.lookup(aborted, "tools", "req-bound")
+    assert :error = Mcp.session_id(aborted, "docs")
+  end
+
+  test "a session/new commit claims only the requests on its own ids" do
+    {:ok, table} = Mcp.begin_new(Mcp.new(), "open-1", ["a"])
+    {:ok, table} = Mcp.begin_new(table, "open-2", ["b"])
+    table = track!(table, nil, "a", "req-a", 1)
+    table = track!(table, nil, "b", "req-b", 2)
+
+    table = Mcp.commit_new(table, "open-1", "session-a", ["a"])
+    assert %{session_id: "session-a"} = Mcp.lookup(table, "a", "req-a")
+    assert %{session_id: nil} = Mcp.lookup(table, "b", "req-b")
+
+    {table, dropped} = Mcp.release_session(table, "session-a")
+    assert [%{request_id: "req-a"}] = dropped
+    assert %{session_id: nil} = Mcp.lookup(table, "b", "req-b")
   end
 
   test "tracks an in-flight request until it finishes" do

@@ -899,14 +899,17 @@ defmodule Arbor.ACP.Client do
 
   # A provider task asks this immediately before it enters. The session must
   # still be open and this request must still be pending, so a callback that
-  # was only queued does not run after close or cancellation.
+  # was only queued does not run after close or cancellation. A request made
+  # during its session's setup has no open session yet; it stays admissible
+  # while the table still tracks it, since a close or a failed setup drops it.
   def handle_call({:mcp_provider_admitted, ref, session_id}, _from, state) do
     request = Map.get(state.pending_agent_requests, ref)
 
     admitted? =
       agent_request_current?(ref, request, state) and
         match?(%{kind: :mcp, session_id: ^session_id}, request) and
-        Map.has_key?(state.sessions, session_id)
+        (Map.has_key?(state.sessions, session_id) or
+           match?(%{token: ^ref}, Mcp.lookup(state.mcp, request.server_id, request.request_id)))
 
     {:reply, if(admitted?, do: {:ok, request.deadline}, else: false), state}
   end
@@ -3004,7 +3007,17 @@ defmodule Arbor.ACP.Client do
           send_agent_request_error(state, id, -32_602, "Unknown session")
         end
 
-      _pending_or_missing ->
+      # The agent may use a server while it handles the setup call that declares
+      # it. A call that started before its session was closed declares nothing
+      # any more, whatever became of the provider.
+      {:pending, session_id} ->
+        if Mcp.serving?(state.mcp, session_id, server_id) do
+          accept_mcp_message(state, session_id, params, id)
+        else
+          send_agent_request_error(state, id, -32_602, "Unknown MCP server")
+        end
+
+      :error ->
         send_agent_request_error(state, id, -32_602, "Unknown MCP server")
     end
   end
