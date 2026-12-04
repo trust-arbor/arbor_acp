@@ -471,11 +471,24 @@ defmodule Arbor.ACP.Internal.McpTest do
     {closed, []} = Mcp.release_session(resuming, "session-1")
 
     {:ok, loading} = Mcp.begin_existing(closed, "session-1", "load-b", ["docs", "extra"])
+    assert {:pending, "session-1"} = Mcp.session_id(loading, "docs")
+    assert Mcp.serving?(loading, "session-1", "docs")
+    assert Mcp.serving?(loading, "session-1", "extra")
+    refute Mcp.serving?(loading, "session-1", "tools")
+    loading = track!(loading, "session-1", "docs", "req-setup", 1)
+
+    {aborted, dropped} = Mcp.abort(loading, "load-b")
+    assert [%{request_id: "req-setup"}] = dropped
+    assert :error = Mcp.session_id(aborted, "docs")
+    assert {:ok, "session-1"} = Mcp.session_id(aborted, "tools")
+
     {reopened, []} = Mcp.commit_existing(loading, "load-b", "session-1", ["docs", "extra"])
 
     assert :error = Mcp.session_id(reopened, "tools")
     assert Mcp.serving?(reopened, "session-1", "docs")
     assert Mcp.serving?(reopened, "session-1", "extra")
+
+    assert %{session_id: "session-1"} = Mcp.lookup(reopened, "docs", "req-setup")
 
     {done, []} = Mcp.finish_unchanged(reopened, "resume-a", "session-1")
     assert Mcp.serving?(done, "session-1", "docs")

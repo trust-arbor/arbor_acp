@@ -24,8 +24,8 @@ defmodule Arbor.ACP.Internal.Mcp do
   # A close that has to wait for such a call marks the ids the session owns
   # as closed. A closed id stays reserved and takes no request. A later call
   # that reopens the session does not get it back unless it declares the id
-  # again; otherwise it is dropped once every call from before the close has
-  # finished.
+  # again, which reserves it afresh for that call; otherwise it is dropped
+  # no later than when every call from before the close has finished.
   #
   # Closing a session bumps that session's epoch and drops its in-flight MCP
   # requests immediately. Calls that already started record the epoch from
@@ -464,24 +464,45 @@ defmodule Arbor.ACP.Internal.Mcp do
     if free?, do: :ok, else: {:error, :mcp_server_id_in_use}
   end
 
+  # A closed id that this call declares again is a fresh reservation: the
+  # session no longer owns it, and it serves this call like any new id.
   defp hold(table, session_id, token, ids) do
     targets = MapSet.union(MapSet.new(ids), servers_for(table, session_id))
+    pending = %{owner: {:pending, token}, for_session: session_id}
 
-    servers =
-      Enum.reduce(targets, table.servers, fn id, servers ->
+    {servers, redeclared} =
+      Enum.reduce(targets, {table.servers, []}, fn id, {servers, redeclared} ->
         case Map.get(servers, id) do
+          %{owner: {:session, ^session_id}, closed: true} = server ->
+            if id in ids,
+              do: {Map.put(servers, id, pending), [id | redeclared]},
+              else: {Map.put(servers, id, Map.put(server, :held_by, token)), redeclared}
+
           %{owner: {:session, ^session_id}} = server ->
-            Map.put(servers, id, Map.put(server, :held_by, token))
+            {Map.put(servers, id, Map.put(server, :held_by, token)), redeclared}
 
           nil ->
-            Map.put(servers, id, %{owner: {:pending, token}, for_session: session_id})
+            {Map.put(servers, id, pending), redeclared}
 
           _taken ->
-            servers
+            {servers, redeclared}
         end
       end)
 
-    %{table | servers: servers}
+    forget_owned(%{table | servers: servers}, session_id, redeclared)
+  end
+
+  defp forget_owned(table, _session_id, []), do: table
+
+  defp forget_owned(table, session_id, ids) do
+    kept = MapSet.difference(servers_for(table, session_id), MapSet.new(ids))
+
+    sessions =
+      if MapSet.size(kept) == 0,
+        do: Map.delete(table.sessions, session_id),
+        else: Map.put(table.sessions, session_id, kept)
+
+    %{table | sessions: sessions}
   end
 
   defp reserve(table, _token, []), do: table
@@ -600,14 +621,7 @@ defmodule Arbor.ACP.Internal.Mcp do
             do: id
 
       {table, dropped} = drop_servers(table, ids)
-      kept = MapSet.difference(servers_for(table, session_id), MapSet.new(ids))
-
-      sessions =
-        if MapSet.size(kept) == 0,
-          do: Map.delete(table.sessions, session_id),
-          else: Map.put(table.sessions, session_id, kept)
-
-      {%{table | sessions: sessions}, dropped}
+      {forget_owned(table, session_id, ids), dropped}
     end
   end
 

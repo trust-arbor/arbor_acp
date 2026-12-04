@@ -638,13 +638,19 @@ defmodule Arbor.ACP.ClientMcpTest do
     assert_unknown_server(await_frame(), id)
     refute_received {:provider, _ref, _context, _params}
 
+    # The closed id is unknown whatever became of its provider.
+    monitor = Process.monitor(provider)
+    Process.exit(provider, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^provider, :killed}
+    id = agent_mcp(ctx, "tools", "dead-provider", "tools/list")
+    assert_unknown_server(await_frame(), id)
+
     send_result(ctx.outbound, request_a["id"], %{})
     assert {:error, {:invalid_params, :mcp_server_id_in_use}} = Task.await(task_a, 5_000)
 
     id = agent_mcp(ctx, "tools", "after-load", "tools/list")
     assert_unknown_server(await_frame(), id)
     assert :sys.get_state(ctx.client).mcp.servers == %{}
-    assert :ok = Client.unregister_mcp_provider(ctx.client, "tools")
   end
 
   test "a resume after end_session serves during setup and an earlier load serves nothing" do
