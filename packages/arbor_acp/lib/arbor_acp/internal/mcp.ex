@@ -465,7 +465,9 @@ defmodule Arbor.ACP.Internal.Mcp do
   end
 
   # A closed id that this call declares again is a fresh reservation: the
-  # session no longer owns it, and it serves this call like any new id.
+  # session no longer owns it, and it serves this call like any new id. A
+  # closed id the call does not list is not held, so it goes when the last
+  # call from before the close finishes or when this call commits without it.
   defp hold(table, session_id, token, ids) do
     targets = MapSet.union(MapSet.new(ids), servers_for(table, session_id))
     pending = %{owner: {:pending, token}, for_session: session_id}
@@ -473,10 +475,10 @@ defmodule Arbor.ACP.Internal.Mcp do
     {servers, redeclared} =
       Enum.reduce(targets, {table.servers, []}, fn id, {servers, redeclared} ->
         case Map.get(servers, id) do
-          %{owner: {:session, ^session_id}, closed: true} = server ->
+          %{owner: {:session, ^session_id}, closed: true} ->
             if id in ids,
               do: {Map.put(servers, id, pending), [id | redeclared]},
-              else: {Map.put(servers, id, Map.put(server, :held_by, token)), redeclared}
+              else: {servers, redeclared}
 
           %{owner: {:session, ^session_id}} = server ->
             {Map.put(servers, id, Map.put(server, :held_by, token)), redeclared}
@@ -610,7 +612,7 @@ defmodule Arbor.ACP.Internal.Mcp do
 
   # The session was closed while a call was in flight, and a later call has
   # reopened it or is still running. Its closed ids go once no call from
-  # before a close remains and no call holds them.
+  # before a close remains. Only such a call can hold one.
   defp sweep_closed(table, session_id) do
     if stale_open?(table, session_id) do
       {table, []}
@@ -687,9 +689,8 @@ defmodule Arbor.ACP.Internal.Mcp do
           nil ->
             Map.put(servers, id, %{owner: {:session, session_id}})
 
-          # Declared again by a call that is current, so it is open again.
-          %{owner: {:session, ^session_id}} = server ->
-            Map.put(servers, id, Map.delete(server, :closed))
+          %{owner: {:session, ^session_id}} ->
+            servers
 
           _taken ->
             servers

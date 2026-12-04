@@ -496,6 +496,23 @@ defmodule Arbor.ACP.Internal.McpTest do
     assert done.sessions == %{"session-1" => MapSet.new(["docs", "extra"])}
   end
 
+  test "a closed id a later load leaves out goes when the earlier call finishes first" do
+    table = commit_new(Mcp.new(), "open-1", "session-1", ["tools", "docs"])
+    {:ok, table} = Mcp.begin_unchanged(table, "session-1", "resume-a")
+    {table, []} = Mcp.release_session(table, "session-1")
+    {:ok, table} = Mcp.begin_existing(table, "session-1", "load-b", ["docs"])
+
+    {table, []} = Mcp.finish_unchanged(table, "resume-a", "session-1")
+    assert :error = Mcp.session_id(table, "tools")
+    assert {:pending, "session-1"} = Mcp.session_id(table, "docs")
+    assert table.sessions == %{}
+
+    {table, []} = Mcp.commit_existing(table, "load-b", "session-1", ["docs"])
+    assert table.sessions == %{"session-1" => MapSet.new(["docs"])}
+    assert Map.keys(table.servers) == ["docs"]
+    assert Mcp.serving?(table, "session-1", "docs")
+  end
+
   test "a closed id goes when the last call from before the close finishes" do
     table = commit_new(Mcp.new(), "open-1", "session-1", ["tools"])
     {:ok, table} = Mcp.begin_unchanged(table, "session-1", "resume-a")

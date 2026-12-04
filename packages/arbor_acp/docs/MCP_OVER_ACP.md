@@ -230,9 +230,9 @@ time (SDK requirement).
   session only if that epoch is still current. Otherwise it fails with
   `{:error, {:invalid_params, :mcp_server_id_in_use}}`, releases whatever it
   reserved, and does not put the session back. A call that starts after the
-  close records the new epoch, so the previous close does not fail it. The
-  ids stay reserved until every call that started before the close has
-  finished. A `session/new` or `session/fork` reservation has no session id
+  close records the new epoch, so the previous close does not fail it. Ids
+  that a call from before the close holds or reserved stay reserved until
+  that call has finished. A `session/new` or `session/fork` reservation has no session id
   yet, so a close does not cancel it.
 - `session/new` and `session/fork` bind ids to the **new** session id. A fork
   cannot reuse an id the source session still holds. The caller supplies new
