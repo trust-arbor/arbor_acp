@@ -6,7 +6,8 @@ defmodule Arbor.ACP.Internal.Mcp do
   # A server id is pending for one in-flight session call or bound to one live
   # session. A lifecycle call that reuses a session also holds every id that
   # session owns until the call commits or aborts, so a concurrent call cannot
-  # release or claim those ids. A new id reserved for that session is tagged
+  # release or claim those ids. Ids a close has closed are no longer owned and
+  # are not held by a later call. A new id reserved for that session is tagged
   # with the session even before the session owns anything. A load or resume
   # is tracked for its session even when it reserves no id. A resume that
   # omits its server list is tracked the same way and does not reserve or

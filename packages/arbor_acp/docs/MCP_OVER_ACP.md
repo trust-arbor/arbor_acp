@@ -207,7 +207,11 @@ time (SDK requirement).
   that session and has not bound yet is part of the same hold, including the
   first id of a session that owns none. Another lifecycle call that
   needs one of those ids gets
-  `{:error, {:invalid_params, :mcp_server_id_in_use}}`. In-flight MCP requests
+  `{:error, {:invalid_params, :mcp_server_id_in_use}}`. An id that a close
+  has already closed is no longer owned and is not part of the hold; after a
+  close the session owns nothing until a load or resume commits, and two such
+  calls with different ids can overlap, as on a session that never owned any.
+  The one that commits last sets the session's ids. In-flight MCP requests
   on a held id continue, because the id stays bound to the session, until the
   session is closed. Ids removed from the new list are released when the call
   succeeds. A failed load leaves the previous binding in place.
