@@ -112,6 +112,14 @@ defmodule Arbor.ACP.AgentMcpTest do
     end
 
     defp session_result(params, session_id, state) do
+      if meta(params, "block") == true do
+        send(state.test_pid, {:session_blocking, self()})
+
+        receive do
+          :release_session -> :ok
+        end
+      end
+
       if meta(params, "fail") == true do
         {:error, :failed, state}
       else
@@ -473,6 +481,41 @@ defmodule Arbor.ACP.AgentMcpTest do
              Agent.mcp_request(agent, "sess-1", "a", "tools/list", timeout: 200)
 
     refute_outbound(peer)
+  end
+
+  test "a resume after a close does not restore a server while an earlier resume is in flight" do
+    {agent, transport, peer} = boot(handler_opts: [block_close: true])
+    open_session!(transport, 2, [acp("A", "a")])
+
+    send_raw(transport, 3, "session/close", %{"sessionId" => "sess-1"})
+    assert_receive {:close_blocking, closer}, 1_000
+
+    send_raw(transport, 4, "session/resume", %{
+      "sessionId" => "sess-1",
+      "cwd" => "/tmp",
+      "_meta" => %{"block" => true}
+    })
+
+    await_queued(agent)
+    send(closer, :release_close)
+    assert %{"id" => 3, "result" => %{}} = receive_raw(transport)
+    assert_receive {:session_blocking, earlier}, 1_000
+
+    send_raw(transport, 5, "session/resume", %{"sessionId" => "sess-1", "cwd" => "/tmp"})
+    await_queued(agent)
+    send(earlier, :release_session)
+
+    first = receive_raw(transport)
+    second = receive_raw(transport)
+    by_id = Map.new([first, second], &{&1["id"], &1})
+    assert by_id[4]["error"]["message"] == "MCP server id is already in use"
+    assert by_id[5]["result"] == %{"sessionId" => "sess-1"}
+
+    assert {:error, :unknown_mcp_server} =
+             Agent.mcp_request(agent, "sess-1", "a", "tools/list", timeout: 200)
+
+    refute_outbound(peer)
+    open_session!(transport, 6, [acp("A", "a")], %{"sessionId" => "sess-2"})
   end
 
   test "resume without mcpServers leaves bindings in place" do

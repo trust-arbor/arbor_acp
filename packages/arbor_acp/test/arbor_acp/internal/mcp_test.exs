@@ -441,6 +441,95 @@ defmodule Arbor.ACP.Internal.McpTest do
     assert %{session_id: nil} = Mcp.lookup(table, "b", "req-b")
   end
 
+  test "an id held across a close is not restored by a later call that reopens the session" do
+    table = commit_new(Mcp.new(), "open-1", "session-1", ["tools"])
+    {:ok, held} = Mcp.begin_existing(table, "session-1", "load-a", ["tools"])
+    {closed, []} = Mcp.release_session(held, "session-1")
+    refute Mcp.declared?(closed, "session-1", "tools")
+
+    {:ok, resuming} = Mcp.begin_unchanged(closed, "session-1", "resume-b")
+    {reopened, []} = Mcp.finish_unchanged(resuming, "resume-b", "session-1")
+
+    assert {:ok, "session-1"} = Mcp.session_id(reopened, "tools")
+    refute Mcp.serving?(reopened, "session-1", "tools")
+    refute Mcp.declared?(reopened, "session-1", "tools")
+
+    assert {:error, :unknown_mcp_server} =
+             Mcp.track(reopened, entry("session-1", "tools", "req-1", 1), true)
+
+    assert {:error, :mcp_server_id_in_use} = Mcp.begin_new(reopened, "open-2", ["tools"])
+
+    {done, []} = Mcp.commit_existing(reopened, "load-a", "session-1", ["tools"])
+    assert :error = Mcp.session_id(done, "tools")
+    assert done.sessions == %{}
+    assert {:ok, _table} = Mcp.begin_new(done, "open-2", ["tools"])
+  end
+
+  test "an id closed under a resume that holds nothing is not restored either" do
+    table = commit_new(Mcp.new(), "open-1", "session-1", ["tools", "docs"])
+    {:ok, resuming} = Mcp.begin_unchanged(table, "session-1", "resume-a")
+    {closed, []} = Mcp.release_session(resuming, "session-1")
+
+    {:ok, loading} = Mcp.begin_existing(closed, "session-1", "load-b", ["docs", "extra"])
+    assert {:pending, "session-1"} = Mcp.session_id(loading, "docs")
+    assert Mcp.serving?(loading, "session-1", "docs")
+    assert Mcp.serving?(loading, "session-1", "extra")
+    refute Mcp.serving?(loading, "session-1", "tools")
+    loading = track!(loading, "session-1", "docs", "req-setup", 1)
+
+    {aborted, dropped} = Mcp.abort(loading, "load-b")
+    assert [%{request_id: "req-setup"}] = dropped
+    assert :error = Mcp.session_id(aborted, "docs")
+    assert {:ok, "session-1"} = Mcp.session_id(aborted, "tools")
+
+    {reopened, []} = Mcp.commit_existing(loading, "load-b", "session-1", ["docs", "extra"])
+
+    assert :error = Mcp.session_id(reopened, "tools")
+    assert Mcp.serving?(reopened, "session-1", "docs")
+    assert Mcp.serving?(reopened, "session-1", "extra")
+
+    assert %{session_id: "session-1"} = Mcp.lookup(reopened, "docs", "req-setup")
+
+    {done, []} = Mcp.finish_unchanged(reopened, "resume-a", "session-1")
+    assert Mcp.serving?(done, "session-1", "docs")
+    assert Mcp.declared?(done, "session-1", "extra")
+    assert done.sessions == %{"session-1" => MapSet.new(["docs", "extra"])}
+  end
+
+  test "a closed id a later load leaves out goes when the earlier call finishes first" do
+    table = commit_new(Mcp.new(), "open-1", "session-1", ["tools", "docs"])
+    {:ok, table} = Mcp.begin_unchanged(table, "session-1", "resume-a")
+    {table, []} = Mcp.release_session(table, "session-1")
+    {:ok, table} = Mcp.begin_existing(table, "session-1", "load-b", ["docs"])
+
+    {table, []} = Mcp.finish_unchanged(table, "resume-a", "session-1")
+    assert :error = Mcp.session_id(table, "tools")
+    assert {:pending, "session-1"} = Mcp.session_id(table, "docs")
+    assert table.sessions == %{}
+
+    {table, []} = Mcp.commit_existing(table, "load-b", "session-1", ["docs"])
+    assert table.sessions == %{"session-1" => MapSet.new(["docs"])}
+    assert Map.keys(table.servers) == ["docs"]
+    assert Mcp.serving?(table, "session-1", "docs")
+  end
+
+  test "a closed id goes when the last call from before the close finishes" do
+    table = commit_new(Mcp.new(), "open-1", "session-1", ["tools"])
+    {:ok, table} = Mcp.begin_unchanged(table, "session-1", "resume-a")
+    {:ok, table} = Mcp.begin_unchanged(table, "session-1", "resume-b")
+    {table, []} = Mcp.release_session(table, "session-1")
+    {:ok, table} = Mcp.begin_unchanged(table, "session-1", "resume-c")
+    {table, []} = Mcp.finish_unchanged(table, "resume-c", "session-1")
+
+    {table, []} = Mcp.finish_unchanged(table, "resume-a", "session-1")
+    assert {:ok, "session-1"} = Mcp.session_id(table, "tools")
+    refute Mcp.serving?(table, "session-1", "tools")
+
+    {table, []} = Mcp.abort(table, "resume-b")
+    assert :error = Mcp.session_id(table, "tools")
+    assert table.servers == %{}
+  end
+
   test "tracks an in-flight request until it finishes" do
     table = commit_new(Mcp.new(), "open-1", "session-1", ["tools"])
     ref = make_ref()

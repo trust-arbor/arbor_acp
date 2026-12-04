@@ -616,6 +616,43 @@ defmodule Arbor.ACP.ClientMcpTest do
     assert {:error, {:invalid_params, :mcp_server_id_in_use}} = Task.await(task, 5_000)
   end
 
+  test "a session that reuses a closed id does not get a server an earlier load still holds" do
+    provider = provider_loop(self())
+    ctx = boot(close: false, mcp_providers: %{"tools" => provider})
+    open_session(ctx, [acp("Tools", "tools")])
+
+    task_a =
+      Task.async(fn ->
+        Client.load_session(ctx.client, "sess-1", "/tmp", mcp_servers: [acp("Tools", "tools")])
+      end)
+
+    request_a = await_frame()
+    assert request_a["method"] == "session/load"
+    assert :ok = Client.end_session(ctx.client, "sess-1")
+
+    # The agent hands the closed id out again while the load is still in flight.
+    open_session(ctx, [], "sess-1")
+    assert Map.has_key?(:sys.get_state(ctx.client).sessions, "sess-1")
+
+    id = agent_mcp(ctx, "tools", "after-reopen", "tools/list")
+    assert_unknown_server(await_frame(), id)
+    refute_received {:provider, _ref, _context, _params}
+
+    # The closed id is unknown whatever became of its provider.
+    monitor = Process.monitor(provider)
+    Process.exit(provider, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^provider, :killed}
+    id = agent_mcp(ctx, "tools", "dead-provider", "tools/list")
+    assert_unknown_server(await_frame(), id)
+
+    send_result(ctx.outbound, request_a["id"], %{})
+    assert {:error, {:invalid_params, :mcp_server_id_in_use}} = Task.await(task_a, 5_000)
+
+    id = agent_mcp(ctx, "tools", "after-load", "tools/list")
+    assert_unknown_server(await_frame(), id)
+    assert :sys.get_state(ctx.client).mcp.servers == %{}
+  end
+
   test "a resume after end_session serves during setup and an earlier load serves nothing" do
     provider = provider_loop(self())
     ctx = boot(close: false, mcp_providers: %{"tools" => provider, "fresh" => provider})

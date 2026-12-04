@@ -207,7 +207,11 @@ time (SDK requirement).
   that session and has not bound yet is part of the same hold, including the
   first id of a session that owns none. Another lifecycle call that
   needs one of those ids gets
-  `{:error, {:invalid_params, :mcp_server_id_in_use}}`. In-flight MCP requests
+  `{:error, {:invalid_params, :mcp_server_id_in_use}}`. An id that a close
+  has already closed is no longer owned and is not part of the hold; after a
+  close the session owns nothing until a load or resume commits, and two such
+  calls with different ids can overlap, as on a session that never owned any.
+  The one that commits last sets the session's ids. In-flight MCP requests
   on a held id continue, because the id stays bound to the session, until the
   session is closed. Ids removed from the new list are released when the call
   succeeds. A failed load leaves the previous binding in place.
@@ -219,15 +223,20 @@ time (SDK requirement).
   the caller is not left waiting for the load to finish. No new MCP request
   is accepted for that session after the close, until a load or resume that
   starts after the close declares its servers.
+- A server id the session owned at the close stays reserved while a call
+  from before the close is in flight, and takes no request. A later load or
+  resume gets the id back only if it declares it again, and then serves it
+  from the start like any id it adds. Otherwise the id is released no later
+  than when the last call from before the close finishes.
 - Every load, resume, or other call that reuses the session records the
   epoch when it starts. That includes a call that reserves no server id and
   a resume that omits `mcpServers`. The call may restore or register the
   session only if that epoch is still current. Otherwise it fails with
   `{:error, {:invalid_params, :mcp_server_id_in_use}}`, releases whatever it
   reserved, and does not put the session back. A call that starts after the
-  close records the new epoch, so the previous close does not fail it. The
-  ids stay reserved until every call that started before the close has
-  finished. A `session/new` or `session/fork` reservation has no session id
+  close records the new epoch, so the previous close does not fail it. Ids
+  that a call from before the close holds or reserved stay reserved until
+  that call has finished. A `session/new` or `session/fork` reservation has no session id
   yet, so a close does not cancel it.
 - `session/new` and `session/fork` bind ids to the **new** session id. A fork
   cannot reuse an id the source session still holds. The caller supplies new

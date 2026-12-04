@@ -3001,10 +3001,16 @@ defmodule Arbor.ACP.Client do
 
     case Mcp.session_id(state.mcp, server_id) do
       {:ok, session_id} ->
-        if Map.has_key?(state.sessions, session_id) do
-          accept_mcp_message(state, session_id, params, id)
-        else
-          send_agent_request_error(state, id, -32_602, "Unknown session")
+        cond do
+          not Map.has_key?(state.sessions, session_id) ->
+            send_agent_request_error(state, id, -32_602, "Unknown session")
+
+          # Closed with the session before a later call reopened it.
+          not Mcp.serving?(state.mcp, session_id, server_id) ->
+            send_agent_request_error(state, id, -32_602, "Unknown MCP server")
+
+          true ->
+            accept_mcp_message(state, session_id, params, id)
         end
 
       # The agent may use a server while it handles the setup call that declares
