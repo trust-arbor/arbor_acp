@@ -219,6 +219,11 @@ time (SDK requirement).
   the caller is not left waiting for the load to finish. No new MCP request
   is accepted for that session after the close, until a load or resume that
   starts after the close declares its servers.
+- A server id the session owned at the close stays reserved while a call
+  from before the close is in flight, and takes no request. A later call
+  that reopens the session gets the id back only if it declares it again.
+  Otherwise the id is released when the last call from before the close
+  finishes.
 - Every load, resume, or other call that reuses the session records the
   epoch when it starts. That includes a call that reserves no server id and
   a resume that omits `mcpServers`. The call may restore or register the

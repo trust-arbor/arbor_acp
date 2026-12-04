@@ -21,6 +21,12 @@ defmodule Arbor.ACP.Internal.Mcp do
   # take no request, and a later call for that session serves its own ids
   # even while the earlier one is still in flight.
   #
+  # A close that has to wait for such a call marks the ids the session owns
+  # as closed. A closed id stays reserved and takes no request. A later call
+  # that reopens the session does not get it back unless it declares the id
+  # again; otherwise it is dropped once every call from before the close has
+  # finished.
+  #
   # Closing a session bumps that session's epoch and drops its in-flight MCP
   # requests immediately. Calls that already started record the epoch from
   # before the bump and may restore or register the session only when it is
@@ -58,7 +64,8 @@ defmodule Arbor.ACP.Internal.Mcp do
   @type server :: %{
           required(:owner) => {:pending, term()} | {:session, String.t()},
           optional(:held_by) => term(),
-          optional(:for_session) => String.t()
+          optional(:for_session) => String.t(),
+          optional(:closed) => true
         }
 
   @type t :: %__MODULE__{
@@ -242,7 +249,7 @@ defmodule Arbor.ACP.Internal.Mcp do
     {table, dropped} = drop_requests(table, ids)
 
     if release_blocked?(table, session_id) do
-      {table, dropped}
+      {close_bindings(table, session_id), dropped}
     else
       {table, more} = drop_session(table, session_id)
       {table, dropped ++ more}
@@ -269,7 +276,7 @@ defmodule Arbor.ACP.Internal.Mcp do
 
   @spec declared?(t(), String.t(), String.t()) :: boolean()
   def declared?(%__MODULE__{} = table, session_id, server_id) do
-    owned_by?(table, session_id, server_id)
+    owned_by?(table, session_id, server_id) and not closed?(table, server_id)
   end
 
   @spec track(t(), entry(), boolean()) ::
@@ -576,8 +583,46 @@ defmodule Arbor.ACP.Internal.Mcp do
     if doomed?(table, session_id) and not lifecycle_open?(table, session_id) do
       drop_session(table, session_id)
     else
-      {table, []}
+      sweep_closed(table, session_id)
     end
+  end
+
+  # The session was closed while a call was in flight, and a later call has
+  # reopened it or is still running. Its closed ids go once no call from
+  # before a close remains and no call holds them.
+  defp sweep_closed(table, session_id) do
+    if stale_open?(table, session_id) do
+      {table, []}
+    else
+      ids =
+        for {id, %{owner: {:session, ^session_id}, closed: true} = server} <- table.servers,
+            not Map.has_key?(server, :held_by),
+            do: id
+
+      {table, dropped} = drop_servers(table, ids)
+      kept = MapSet.difference(servers_for(table, session_id), MapSet.new(ids))
+
+      sessions =
+        if MapSet.size(kept) == 0,
+          do: Map.delete(table.sessions, session_id),
+          else: Map.put(table.sessions, session_id, kept)
+
+      {%{table | sessions: sessions}, dropped}
+    end
+  end
+
+  defp close_bindings(table, session_id) do
+    servers =
+      Map.new(table.servers, fn
+        {id, %{owner: {:session, ^session_id}} = server} -> {id, Map.put(server, :closed, true)}
+        pair -> pair
+      end)
+
+    %{table | servers: servers}
+  end
+
+  defp closed?(table, server_id) do
+    match?(%{closed: true}, Map.get(table.servers, server_id))
   end
 
   defp sessions_held(table, token) do
@@ -625,9 +670,15 @@ defmodule Arbor.ACP.Internal.Mcp do
     servers =
       Enum.reduce(ids, table.servers, fn id, servers ->
         case Map.get(servers, id) do
-          nil -> Map.put(servers, id, %{owner: {:session, session_id}})
-          %{owner: {:session, ^session_id}} -> servers
-          _taken -> servers
+          nil ->
+            Map.put(servers, id, %{owner: {:session, session_id}})
+
+          # Declared again by a call that is current, so it is open again.
+          %{owner: {:session, ^session_id}} = server ->
+            Map.put(servers, id, Map.delete(server, :closed))
+
+          _taken ->
+            servers
         end
       end)
 
@@ -655,15 +706,16 @@ defmodule Arbor.ACP.Internal.Mcp do
     match?(%{owner: {:session, ^session_id}}, Map.get(table.servers, server_id))
   end
 
-  # A bound id serves its session unless a close is waiting on it. A pending
+  # A bound id serves its session unless a close is waiting on it or closed
+  # it before the session was reopened. A pending
   # id serves the session its call is for, nil for session/new and
   # session/fork, unless that call started before the session's latest close.
   # The close is checked per call, so a load or resume that starts after a
   # close serves its ids while an earlier call is still in flight.
   defp serves?(table, session_id, server_id) do
     case Map.get(table.servers, server_id) do
-      %{owner: {:session, ^session_id}} ->
-        not doomed?(table, session_id)
+      %{owner: {:session, ^session_id}} = server ->
+        not doomed?(table, session_id) and not Map.has_key?(server, :closed)
 
       %{owner: {:pending, token}, for_session: ^session_id} when is_binary(session_id) ->
         not token_stale?(table, session_id, token)
