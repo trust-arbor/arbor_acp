@@ -13,9 +13,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
     * `session/cancel` writing the SDK `interrupt` control request, and
       answering every queued prompt of that session with
       `stopReason: "cancelled"` while leaving the *active* prompt pending
-      (Claude answers it with its own `result`), including a cancel that
-      names another session, one that names none, and one with nothing
-      open at all;
+      until Claude Code's own `result` for the interrupted turn, which
+      answers it `cancelled` with that result's usage and `_meta` (the CLI
+      reports an interrupt as `error_during_execution` with a null or
+      `tool_use` stop reason, never `cancelled`); a prompt held for its
+      background subagents answered at once from the result it holds; a
+      cancelled prompt not waiting for subagents; the next prompt keeping
+      its own stop reason; and a cancel that names another session, one that
+      names none, and one with nothing open at all;
     * the prompt queue: a second prompt being skipped rather than written,
       draining in order on each `result`, and being cancelled wholesale by
       `session/cancel`, `session/close` and `session/delete`;
@@ -47,6 +52,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
   `handle_notification("session/cancel", ...)` skip the queue sweep
   (returning `{:ok, data, state}` without calling `cancel_queued_prompts/2`)
   fails `cancel_answers_every_queued_prompt`.
+
+  Mutation check (2026-12-08): in `claude_sdk/mapper.ex`, answering with
+  `stop_reason(result)` whatever the cancel (dropping the
+  `cancel_requested?/1` branch of `settle_result/2`) fails every
+  `cancellation` test that settles an interrupted prompt and
+  `a_queued_prompt_for_another_session_is_kept_by_a_scoped_cancel`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `CLAUDE_GOLDEN=update mix test <this file>[:line]`; that run rewrites
@@ -90,24 +101,102 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert Enum.all?(messages, &(&1["result"]["stopReason"] == "cancelled"))
     end
 
-    test "cancel_leaves_the_active_prompt_for_claude_to_settle" do
+    test "cancel_answers_the_interrupted_prompt_cancelled" do
       steps =
         turn() ++
           [
             Flows.cancel(),
-            {:note, "Claude answers the interrupted turn with its own result"},
-            Flows.result(%{"stop_reason" => "cancelled"})
+            {:note,
+             "Claude Code answers the interrupt with an ordinary result: no stop reason, " <>
+               "is_error, aborted_streaming. The prompt still ends cancelled."},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
           ]
 
       transcript =
         ClaudeGolden.assert_golden(
           @area,
-          "cancel_leaves_the_active_prompt_for_claude_to_settle",
+          "cancel_answers_the_interrupted_prompt_cancelled",
+          steps
+        )
+
+      assert [%{"id" => "acp-prompt", "result" => result}] = prompt_responses(transcript)
+      assert result["stopReason"] == "cancelled"
+      assert result["usage"]["inputTokens"] == 12
+
+      assert result["_meta"]["ex_mcp"]["claude_sdk"]["resultSubtype"] ==
+               "error_during_execution"
+    end
+
+    test "cancel_during_a_tool_round_answers_cancelled" do
+      steps =
+        turn() ++
+          [
+            Flows.cancel(),
+            {:note,
+             "An interrupt during a tool round leaves the last API stop reason, tool_use, " <>
+               "on the result"},
+            Flows.result(
+              interrupted_result(%{
+                "stop_reason" => "tool_use",
+                "terminal_reason" => "aborted_tools"
+              })
+            )
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(@area, "cancel_during_a_tool_round_answers_cancelled", steps)
+
+      assert [%{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}}] =
+               prompt_responses(transcript)
+    end
+
+    test "a_cancelled_prompt_does_not_wait_for_background_subagents" do
+      steps =
+        turn() ++
+          [
+            Flows.cancel(),
+            Flows.system("task_started", %{
+              "task_id" => "task-1",
+              "subagent_type" => "explorer",
+              "description" => "Explore"
+            }),
+            {:note, "The interrupted result answers the prompt at once"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_cancelled_prompt_does_not_wait_for_background_subagents",
           steps
         )
 
       assert [%{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}}] =
                prompt_responses(transcript)
+    end
+
+    test "the_prompt_after_a_cancelled_one_keeps_its_own_stop_reason" do
+      steps =
+        turn() ++
+          [
+            Flows.cancel(),
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note, "The interrupted result answers the first prompt and starts the second"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.result(%{"stop_reason" => "end_turn"})
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "the_prompt_after_a_cancelled_one_keeps_its_own_stop_reason",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => %{"stopReason" => "end_turn"}}
+             ] = prompt_responses(transcript)
     end
 
     test "cancel_without_a_session_id_uses_the_active_prompt_session" do
@@ -143,7 +232,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
                ClaudeGolden.last_result(transcript)
     end
 
-    test "cancel_forgets_deferred_background_work" do
+    test "cancel_answers_a_held_prompt_from_its_deferred_result" do
       steps =
         turn() ++
           [
@@ -152,16 +241,29 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
               "subagent_type" => "explorer",
               "description" => "Explore"
             }),
-            Flows.result(),
-            {:note, "The deferred result is dropped, so the next result settles the prompt"},
+            Flows.result(%{"stop_reason" => "end_turn", "result" => "held answer"}),
+            {:note,
+             "The prompt waits for its subagent; the cancel answers it now, cancelled, " <>
+               "from the result it holds"},
             Flows.cancel(),
+            {:note, "A later result has no prompt to answer"},
             Flows.result()
           ]
 
       transcript =
-        ClaudeGolden.assert_golden(@area, "cancel_forgets_deferred_background_work", steps)
+        ClaudeGolden.assert_golden(
+          @area,
+          "cancel_answers_a_held_prompt_from_its_deferred_result",
+          steps
+        )
 
-      assert length(prompt_responses(transcript)) == 1
+      assert [%{"id" => "acp-prompt", "result" => result}] = prompt_responses(transcript)
+      assert result["stopReason"] == "cancelled"
+      assert result["usage"]["outputTokens"] == 7
+      assert result["_meta"]["ex_mcp"]["claude_sdk"]["text"] == "held answer"
+
+      assert %{tag: :messages_and_write, writes: [%{"request" => %{"subtype" => "interrupt"}}]} =
+               transcript |> Enum.at(-3) |> Map.fetch!(:result)
     end
 
     test "the_interrupt_response_is_consumed_silently" do
@@ -532,6 +634,22 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
 
   defp turn do
     [Flows.session_new(), Flows.prompt("acp-prompt", "first")]
+  end
+
+  # The result Claude Code writes for a turn an `interrupt` stopped, as the
+  # bundled CLI does (claude-agent-acp
+  # `src/tests/interrupt-queued-prompt-integration.test.ts`): never a
+  # "cancelled" stop reason, which is no Anthropic API stop reason.
+  defp interrupted_result(overrides) do
+    Map.merge(
+      %{
+        "subtype" => "error_during_execution",
+        "is_error" => true,
+        "terminal_reason" => "aborted_streaming",
+        "errors" => []
+      },
+      overrides
+    )
   end
 
   defp acp_requests(transcript) do

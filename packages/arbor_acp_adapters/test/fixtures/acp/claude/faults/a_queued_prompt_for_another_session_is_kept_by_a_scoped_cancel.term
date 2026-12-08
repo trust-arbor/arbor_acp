@@ -304,7 +304,7 @@
                 }
               }
             },
-            "stopReason" => "end_turn",
+            "stopReason" => "cancelled",
             "usage" => %{
               "cacheCreationTokens" => 1,
               "cacheReadTokens" => 3,

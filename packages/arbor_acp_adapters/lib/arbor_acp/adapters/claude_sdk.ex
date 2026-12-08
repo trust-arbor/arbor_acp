@@ -89,6 +89,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :fast_mode_enabled,
     :current_agent,
     :pending_prompt_id,
+    :cancelled_prompt_id,
     :active_prompt_session_id,
     :init_response,
     :bypass_allowed?,
@@ -151,6 +152,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :fast_mode_enabled,
     :current_agent,
     :pending_prompt_id,
+    # The pending prompt a `session/cancel` targeted. Claude Code answers an
+    # interrupt with an ordinary result, so this is what makes the prompt end
+    # `cancelled` whenever it settles.
+    :cancelled_prompt_id,
     :active_prompt_session_id,
     :init_response,
     # False when the host opted this session out of bypassPermissions through
@@ -631,6 +636,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     %{
       state
       | pending_prompt_id: nil,
+        cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         text_acc: [],
         thinking_acc: [],
@@ -1274,22 +1280,20 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     session_id = params["sessionId"] || state.active_prompt_session_id || state.session_id
     {cancelled_messages, state} = cancel_queued_prompts(state, session_id)
     request_id = control_id("interrupt")
+    state = %{state | pending_controls: Map.put(state.pending_controls, request_id, :interrupt)}
+    {settled_messages, writes, state} = cancel_pending_prompt(state, session_id)
 
-    state = %{
-      state
-      | pending_controls: Map.put(state.pending_controls, request_id, :interrupt),
-        background_subagents: MapSet.new(),
-        deferred_result: nil
-    }
-
-    data =
+    # The interrupt goes first: a queued prompt that the settle below starts
+    # must reach Claude Code after it.
+    data = [
       ClaudeProtocol.control_request(request_id, %{"subtype" => "interrupt"})
       |> ClaudeProtocol.line()
+      | writes
+    ]
 
-    if cancelled_messages == [] do
-      {:ok, data, state}
-    else
-      {:messages_and_write, cancelled_messages, data, state}
+    case settled_messages ++ cancelled_messages do
+      [] -> {:ok, data, state}
+      messages -> {:messages_and_write, messages, data, state}
     end
   end
 
@@ -2409,6 +2413,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       | session_id: nil,
         claude_session_id: nil,
         pending_prompt_id: nil,
+        cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         prompt_queue: PromptQueue.new(),
         text_acc: [],
@@ -2432,6 +2437,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           %{
             state
             | pending_prompt_id: id,
+              cancelled_prompt_id: nil,
               active_prompt_session_id: session_id || state.session_id,
               session_id: session_id || state.session_id,
               text_acc: [],
@@ -2583,6 +2589,31 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     %{state | cleanup_result: if(reason, do: {:error, reason}, else: :ok)}
   end
 
+  # ACP v1: once the client cancels, the prompt MUST end `cancelled`. Claude
+  # Code answers an `interrupt` with an ordinary result (`error_during_execution`,
+  # `is_error: true`, `stop_reason: null` or the last API stop reason,
+  # `terminal_reason: "aborted_streaming"`), so the cancel is recorded and the
+  # prompt is answered `cancelled` when it settles, with that result's usage
+  # and `_meta` (Mapper.settle_result/2).
+  #
+  # A cancelled prompt does not wait for its background subagents. One whose
+  # own result is already in, and that only waits for them, is answered now
+  # from that result: the interrupt may find no turn to stop, and then no
+  # result comes.
+  defp cancel_pending_prompt(
+         %{pending_prompt_id: id, active_prompt_session_id: session_id} = state,
+         session_id
+       )
+       when not is_nil(id) do
+    state = %{state | cancelled_prompt_id: id, background_subagents: MapSet.new()}
+
+    if state.deferred_result,
+      do: Mapper.settle_deferred_result(state),
+      else: {[], [], state}
+  end
+
+  defp cancel_pending_prompt(state, _session_id), do: {[], [], state}
+
   defp cancel_active_prompt(%{pending_prompt_id: nil} = state, _session_id), do: {[], state}
 
   defp cancel_active_prompt(%{active_prompt_session_id: session_id} = state, session_id) do
@@ -2592,6 +2623,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       %{
         state
         | pending_prompt_id: nil,
+          cancelled_prompt_id: nil,
           active_prompt_session_id: nil,
           text_acc: [],
           thinking_acc: [],

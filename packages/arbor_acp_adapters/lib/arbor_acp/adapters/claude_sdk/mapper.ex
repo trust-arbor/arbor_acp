@@ -1046,13 +1046,29 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
       not is_nil(state.deferred_result) ->
         {[], [], state}
 
-      not is_nil(state.pending_prompt_id) and MapSet.size(state.background_subagents) > 0 ->
+      not is_nil(state.pending_prompt_id) and MapSet.size(state.background_subagents) > 0 and
+          not cancel_requested?(state) ->
         defer_result(result, state)
 
       true ->
         settle_result(result, state)
     end
   end
+
+  @doc """
+  Answers the pending prompt now with the result it holds for its background
+  subagents (see `defer_result/2`); `session/cancel` ends that wait.
+  """
+  @spec settle_deferred_result(map()) :: {[map()], [iodata()], map()}
+  def settle_deferred_result(%{deferred_result: result} = state) when is_map(result),
+    do: settle_result(result, %{state | deferred_result: nil})
+
+  # Whether a `session/cancel` targeted the pending prompt. Its result then
+  # answers it `cancelled`, whatever stop reason the result carries.
+  defp cancel_requested?(%{pending_prompt_id: id, cancelled_prompt_id: id}) when not is_nil(id),
+    do: true
+
+  defp cancel_requested?(_state), do: false
 
   defp defer_result(result, state) do
     acp_session_id = session_id(state)
@@ -1102,9 +1118,15 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
         acc -> IO.iodata_to_binary(Enum.reverse(acc))
       end
 
+    # A cancelled prompt ends `cancelled` (ACP v1 MUST), with the usage and
+    # metadata of the result that settles it: Claude Code reports an
+    # interrupted turn as an ordinary result whose stop reason is null (an
+    # errored result maps to `refusal`) or the last API stop reason.
+    stop_reason = if cancel_requested?(state), do: "cancelled", else: stop_reason(result)
+
     response =
       %{
-        "stopReason" => stop_reason(result),
+        "stopReason" => stop_reason,
         "usage" => usage,
         "_meta" => %{
           "quota" => turn_quota(usage, state),
@@ -1144,6 +1166,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
     state = %{
       state
       | pending_prompt_id: nil,
+        cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         text_acc: [],
         thinking_acc: [],
@@ -2000,6 +2023,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
           %{
             state
             | pending_prompt_id: queued.id,
+              cancelled_prompt_id: nil,
               active_prompt_session_id: queued.session_id || state.session_id,
               session_id: queued.session_id || state.session_id,
               prompt_queue: rest,

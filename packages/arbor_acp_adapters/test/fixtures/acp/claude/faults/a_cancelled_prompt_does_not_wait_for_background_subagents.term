@@ -162,18 +162,50 @@
     }
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
-    step: %{kind: :note, text: "Claude answers the interrupted turn with its own result"},
+    step: %{
+      kind: :inbound,
+      message: %{
+        "description" => "Explore",
+        "subagent_type" => "explorer",
+        "subtype" => "task_started",
+        "task_id" => "task-1",
+        "type" => "system"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "jsonrpc" => "2.0",
+          "method" => "session/update",
+          "params" => %{
+            "sessionId" => "claude_sdk_<1>",
+            "update" => %{
+              "entries" => [
+                %{"content" => "Explore", "priority" => "medium", "status" => "in_progress"}
+              ],
+              "sessionUpdate" => "plan"
+            }
+          }
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{kind: :note, text: "The interrupted result answers the prompt at once"},
     result: %{}
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{
       kind: :inbound,
       message: %{
-        "is_error" => false,
+        "errors" => [],
+        "is_error" => true,
         "result" => "",
         "session_id" => "00000001-0000-4000-8000-000000000001",
-        "stop_reason" => "cancelled",
-        "subtype" => "success",
+        "stop_reason" => nil,
+        "subtype" => "error_during_execution",
+        "terminal_reason" => "aborted_streaming",
         "type" => "result",
         "usage" => %{
           "cache_creation_input_tokens" => 1,
@@ -276,7 +308,7 @@
             "_meta" => %{
               "ex_mcp" => %{
                 "claude_sdk" => %{
-                  "resultSubtype" => "success",
+                  "resultSubtype" => "error_during_execution",
                   "sessionId" => "00000001-0000-4000-8000-000000000001",
                   "text" => ""
                 }
