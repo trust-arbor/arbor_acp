@@ -282,7 +282,9 @@ A dead provider process is unregistered. Its in-flight requests receive `-32603`
 
 ## Unknown server or session
 
-`mcp/message` does not carry a session id. The session is the one that owns
+The schema lets `mcp/message` carry an optional `sessionId` and `toolCallId`.
+ArborACP does not send them, and it routes a message it receives by
+`serverId` alone, without reading them: the session is the one that owns
 `serverId`.
 
 A server serves requests as soon as a setup call declares it, before that call
