@@ -6,6 +6,7 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
   # planners hand the root adapter an NDJSON payload and the updated state,
   # and the root decides how to deliver it.
 
+  alias Arbor.ACP.Adapters.Pi.PromptError
   alias Arbor.ACP.Adapters.Pi.RPC
   alias Arbor.ACP.AdapterEvents
   alias Arbor.RPC.JSONRPC, as: Envelope
@@ -62,7 +63,13 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
       |> Maps.put_non_empty("images", images)
       |> Maps.put_present("streamingBehavior", params["streamingBehavior"])
 
-    prompt = %{acp_id: acp_id, msg_id: msg_id, cancel_requested: false, model_started?: false}
+    prompt = %{
+      acp_id: acp_id,
+      msg_id: msg_id,
+      cancel_requested: false,
+      model_started?: false,
+      error: nil
+    }
 
     state = %{
       state
@@ -139,29 +146,102 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
   end
 
   @doc """
-  Completes the active prompt when Pi settles: the ACP response carrying the
-  accumulated text and usage, plus the state with the prompt cleared.
+  Completes the active prompt when Pi settles, plus the state with the prompt
+  cleared. A prompt the client cancelled answers `cancelled`; a turn that
+  failed (see `assistant_message_end/2`, `retry_ended/2` and
+  `compaction_ended/2`) answers with `error_response.(acp_id, error)`; any
+  other turn answers `end_turn` with the accumulated text and usage.
   """
-  @spec settle(state()) :: {map(), state()}
-  def settle(state) do
-    text = state.text_acc |> Enum.reverse() |> Enum.join("")
-
-    stop_reason =
-      if state.pending_prompt && state.pending_prompt.cancel_requested,
-        do: "cancelled",
-        else: "end_turn"
-
-    acp_id = get_in(state.pending_prompt, [:acp_id])
+  @spec settle(state(), (term(), PromptError.t() -> map())) :: {map(), state()}
+  def settle(state, error_response) do
+    prompt = state.pending_prompt || %{}
 
     response =
-      Envelope.response(acp_id, %{
-        "stopReason" => stop_reason,
-        "usage" => state.last_usage,
-        "_meta" => %{"ex_mcp" => %{"text" => text, "sessionId" => state.session_id || "default"}}
-      })
+      cond do
+        prompt[:cancel_requested] -> settled_response(prompt[:acp_id], "cancelled", state)
+        prompt[:error] -> error_response.(prompt.acp_id, prompt.error)
+        true -> settled_response(prompt[:acp_id], "end_turn", state)
+      end
 
     {response, %{state | pending_prompt: nil, text_acc: [], last_usage: %{}}}
   end
+
+  defp settled_response(acp_id, stop_reason, state) do
+    text = state.text_acc |> Enum.reverse() |> Enum.join("")
+
+    Envelope.response(acp_id, %{
+      "stopReason" => stop_reason,
+      "usage" => state.last_usage,
+      "_meta" => %{"ex_mcp" => %{"text" => text, "sessionId" => state.session_id || "default"}}
+    })
+  end
+
+  @doc """
+  Folds an assistant `message_end` into the active prompt's turn. A provider
+  failure (`stopReason: "error"`) fails the turn with its `errorMessage`;
+  a later message that ended normally clears that failure, because a retry
+  recovered. An aborted message leaves the turn as it is.
+  """
+  @spec assistant_message_end(map(), state()) :: state()
+  def assistant_message_end(%{"stopReason" => "error"} = message, state),
+    do: put_turn_error(state, PromptError.from_reason(message["errorMessage"]))
+
+  def assistant_message_end(%{"stopReason" => "aborted"}, state), do: state
+
+  def assistant_message_end(%{"stopReason" => reason}, state)
+      when is_binary(reason) and reason != "",
+      do: put_turn_error(state, nil)
+
+  def assistant_message_end(_message, state), do: state
+
+  @doc """
+  Folds Pi's `auto_retry_end` into the active prompt's turn: retries that
+  gave up (`success: false`) fail it with `finalError`, or with the failure
+  already recorded, and the number of retries Pi made.
+  """
+  @spec retry_ended(map(), state()) :: state()
+  def retry_ended(%{"success" => false} = event, %{pending_prompt: %{} = prompt} = state) do
+    error =
+      case event["finalError"] do
+        reason when is_binary(reason) ->
+          if String.trim(reason) == "",
+            do: prompt[:error] || PromptError.from_reason(nil),
+            else: PromptError.from_reason(reason)
+
+        _missing ->
+          prompt[:error] || PromptError.from_reason(nil)
+      end
+
+    put_turn_error(state, PromptError.with_retries(error, event["attempt"]))
+  end
+
+  def retry_ended(_event, state), do: state
+
+  @doc """
+  Folds Pi's `compaction_end` into the active prompt's turn: an automatic
+  compaction that was aborted or failed fails it. A manual compaction
+  (`/compact`) is reported by the command's own reply.
+  """
+  @spec compaction_ended(map(), state()) :: state()
+  def compaction_ended(%{"reason" => "manual"}, state), do: state
+
+  def compaction_ended(%{"aborted" => true}, state),
+    do: put_turn_error(state, PromptError.from_reason("Compaction was cancelled."))
+
+  def compaction_ended(event, state) do
+    failed? =
+      is_binary(event["errorMessage"]) or
+        (Map.has_key?(event, "result") and is_nil(event["result"]))
+
+    if failed?,
+      do: put_turn_error(state, PromptError.from_reason(event["errorMessage"])),
+      else: state
+  end
+
+  defp put_turn_error(%{pending_prompt: %{} = prompt} = state, error),
+    do: %{state | pending_prompt: Map.put(prompt, :error, error)}
+
+  defp put_turn_error(state, _error), do: state
 
   @doc """
   True when a failed native response belongs to the active prompt rather than

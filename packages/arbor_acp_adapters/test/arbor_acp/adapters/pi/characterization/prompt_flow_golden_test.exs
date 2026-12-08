@@ -42,7 +42,14 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
       (an extension command) settling at that reply with `end_turn`, or
       `cancelled` after a `session/cancel`, and starting the next queued
       prompt; the same reply releasing a turn a setup aborted; and a
-      `handled` reply after `agent_start` waiting for `agent_settled`.
+      `handled` reply after `agent_start` waiting for `agent_settled`;
+    * a failed turn (an assistant `message_end` with `stopReason: "error"`,
+      an `auto_retry_end` with `success: false`, a failed or aborted
+      non-manual `compaction_end`) answering with `-32603` and the
+      provider's message (`429: <message>`, `(after N retries)`), or
+      `-32000` with the auth methods for a rejected credential; a later
+      successful `message_end` clearing the failure; a cancel still
+      answering `cancelled`; and the next queued prompt starting.
 
   Stream-event conversion is characterized by the stream_events area and
   slash-command expansion by the slash_commands area.
@@ -52,7 +59,10 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
   `cancel_with_active_prompt_settles_as_cancelled`.
 
   Mutation check (2026-12-08): settling on a `handled` reply even after
-  `agent_start` fails `handled_reply_after_agent_start_waits_for_agent_settled`.
+  `agent_start` fails `handled_reply_after_agent_start_waits_for_agent_settled`;
+  keeping the failure after a normal `message_end` fails
+  `a_retry_that_recovers_clears_the_failure`; answering a recorded failure
+  before a requested cancel fails `a_cancelled_failed_turn_answers_cancelled`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `PI_GOLDEN=update mix test <this file>[:line]`; that run rewrites the
@@ -458,6 +468,238 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
                tag: :messages_and_write,
                writes: [%{"type" => "prompt", "id" => "msg-2", "message" => "after"}]
              } = PiGolden.last_result(transcript)
+    end
+  end
+
+  describe "failed turns" do
+    test "provider_error_fails_the_turn_with_the_provider_message" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "first"),
+            Flows.prompt(3, "second"),
+            Flows.text_delta("Partial answer"),
+            Flows.message_end("error", ~s(429 {"error":{"message":"rate limited"}})),
+            Flows.agent_end(),
+            Flows.agent_settled(),
+            {:note, "The failure does not leak into the queued prompt"},
+            Flows.message_end("stop"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "provider_error_fails_the_turn_with_the_provider_message",
+          steps
+        )
+
+      assert [
+               %{"id" => 2, "error" => %{"code" => -32_603, "message" => "429: rate limited"}},
+               %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}
+             ] = responses(transcript) |> Enum.drop(1)
+
+      refute Map.has_key?(hd(responses(transcript) |> Enum.drop(1))["error"], "data")
+      assert "Partial answer" in chunk_texts(transcript)
+    end
+
+    test "authentication_failure_in_a_turn_asks_for_login_with_the_provider_message" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "hello"),
+            Flows.message_end(
+              "error",
+              ~s(401: {"error":{"message":"Your authentication token is invalid."}})
+            ),
+            Flows.agent_end(),
+            Flows.agent_settled(),
+            Flows.prompt(3, "again"),
+            Flows.message_end("error", "403 Forbidden: Extra usage billing is required"),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "authentication_failure_in_a_turn_asks_for_login_with_the_provider_message",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "error" => %{
+                   "code" => -32_000,
+                   "message" => "401: Your authentication token is invalid.",
+                   "data" => %{"authMethods" => [%{"id" => "pi_terminal_login"}]}
+                 }
+               },
+               %{
+                 "id" => 3,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "403 Forbidden: Extra usage billing is required"
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+    end
+
+    test "a_retry_that_recovers_clears_the_failure" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "hello"),
+            Flows.message_end("error", "503 Service unavailable"),
+            {:inbound, %{"type" => "auto_retry_start", "attempt" => 1, "maxAttempts" => 3}},
+            Flows.text_delta("recovered"),
+            Flows.message_end("stop"),
+            {:inbound, %{"type" => "auto_retry_end", "attempt" => 1, "success" => true}},
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "a_retry_that_recovers_clears_the_failure", steps)
+
+      assert [%{"id" => 2, "result" => %{"stopReason" => "end_turn"}}] =
+               responses(transcript) |> Enum.drop(1)
+
+      assert "Retry finished, resuming." in chunk_texts(transcript)
+    end
+
+    test "retries_that_give_up_fail_with_the_final_error_and_the_retry_count" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "first"),
+            Flows.prompt(3, "second"),
+            Flows.message_end("error", "overloaded"),
+            {:inbound,
+             %{
+               "type" => "auto_retry_end",
+               "attempt" => 3,
+               "success" => false,
+               "finalError" => "Provider unavailable"
+             }},
+            Flows.agent_end(),
+            {:note, "A failed prompt still starts the next queued prompt"},
+            Flows.agent_settled(),
+            Flows.message_end("error", ~s(503 {"message":"Service unavailable"})),
+            {:inbound, %{"type" => "auto_retry_end", "attempt" => 1, "success" => false}},
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "retries_that_give_up_fail_with_the_final_error_and_the_retry_count",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "Provider unavailable (after 3 retries)"
+                 }
+               },
+               %{
+                 "id" => 3,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "503: Service unavailable (after 1 retry)"
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+
+      refute "Retry finished, resuming." in chunk_texts(transcript)
+      assert "Starting queued message. (0 remaining)" in chunk_texts(transcript)
+    end
+
+    test "failed_automatic_compaction_fails_the_turn_and_manual_compaction_does_not" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "overflow"),
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "overflow",
+               "aborted" => false,
+               "willRetry" => false,
+               "errorMessage" => "Context overflow recovery failed: summary too long"
+             }},
+            Flows.agent_settled(),
+            Flows.prompt(3, "threshold"),
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "threshold",
+               "aborted" => true,
+               "willRetry" => false
+             }},
+            Flows.agent_settled(),
+            Flows.prompt(4, "manual"),
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "manual",
+               "aborted" => false,
+               "willRetry" => false,
+               "errorMessage" => "Compaction failed: busy"
+             }},
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "threshold",
+               "result" => %{"summary" => "s", "tokensBefore" => 10},
+               "aborted" => false,
+               "willRetry" => false
+             }},
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "failed_automatic_compaction_fails_the_turn_and_manual_compaction_does_not",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "Context overflow recovery failed: summary too long"
+                 }
+               },
+               %{
+                 "id" => 3,
+                 "error" => %{"code" => -32_603, "message" => "Compaction was cancelled."}
+               },
+               %{"id" => 4, "result" => %{"stopReason" => "end_turn"}}
+             ] = responses(transcript) |> Enum.drop(1)
+    end
+
+    test "a_cancelled_failed_turn_answers_cancelled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "hello"),
+            Flows.message_end("error", "500 Internal server error"),
+            Flows.cancel(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "a_cancelled_failed_turn_answers_cancelled", steps)
+
+      assert [%{"id" => 2, "result" => %{"stopReason" => "cancelled"}}] =
+               responses(transcript) |> Enum.drop(1)
     end
   end
 

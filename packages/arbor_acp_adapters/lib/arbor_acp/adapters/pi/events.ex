@@ -152,7 +152,8 @@ defmodule Arbor.ACP.Adapters.Pi.Events do
   @doc """
   Builds the notifications for Pi's auto-compaction and auto-retry status
   events: the raw event as session info, preceded by a human-readable chunk
-  when the type has one.
+  when the type has one. Retries that gave up get no "resuming" chunk: the
+  prompt fails with Pi's error instead.
   """
   @spec auto_status_messages(String.t() | nil, String.t(), map()) :: [map()]
   def auto_status_messages(session_id, type, event) do
@@ -161,7 +162,7 @@ defmodule Arbor.ACP.Adapters.Pi.Events do
         "_meta" => %{"ex_mcp" => %{"pi" => event}}
       })
 
-    case auto_status_text(type) do
+    case auto_status_text(type, event) do
       nil ->
         [info]
 
@@ -245,11 +246,14 @@ defmodule Arbor.ACP.Adapters.Pi.Events do
     end)
   end
 
-  defp auto_status_text("auto_compaction_start"), do: "Context nearing limit, compacting."
-  defp auto_status_text("auto_compaction_end"), do: "Compaction finished, resuming."
-  defp auto_status_text("auto_retry_start"), do: "Retrying after transient failure."
-  defp auto_status_text("auto_retry_end"), do: "Retry finished, resuming."
-  defp auto_status_text(_type), do: nil
+  defp auto_status_text("auto_compaction_start", _event), do: "Context nearing limit, compacting."
+  defp auto_status_text("auto_compaction_end", _event), do: "Compaction finished, resuming."
+  defp auto_status_text("auto_retry_start", _event), do: "Retrying after transient failure."
+
+  defp auto_status_text("auto_retry_end", %{"success" => true}),
+    do: "Retry finished, resuming."
+
+  defp auto_status_text(_type, _event), do: nil
 
   defp tool_raw_input(%{"arguments" => args}) when is_map(args), do: args
   defp tool_raw_input(%{"args" => args}) when is_map(args), do: args

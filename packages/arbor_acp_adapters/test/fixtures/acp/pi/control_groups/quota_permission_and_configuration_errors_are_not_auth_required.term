@@ -1,0 +1,347 @@
+[
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :init,
+      opts: [
+        cwd: "<sandbox>/project",
+        agent_dir: "<sandbox>/agent",
+        session_dir: "<sandbox>/sessions",
+        session_map_path: "<sandbox>/session-map.json",
+        cli_path: "<sandbox>/bin/pi",
+        update_notice: false,
+        managed: false
+      ]
+    },
+    result: %{tag: :ok}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :outbound,
+      message: %{
+        "id" => 1,
+        "method" => "session/new",
+        "params" => %{"cwd" => "<sandbox>/project"}
+      }
+    },
+    result: %{tag: :ok, writes: [%{"id" => "pi-<1>", "type" => "new_session"}]}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "new_session",
+        "data" => %{},
+        "id" => "pi-<1>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{"id" => "pi-<2>", "type" => "get_state"},
+        %{"id" => "pi-<3>", "type" => "get_available_models"},
+        %{"id" => "pi-<4>", "type" => "get_available_thinking_levels"},
+        %{"id" => "pi-<5>", "type" => "get_commands"}
+      ]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_available_models",
+        "error" => "no key configured",
+        "id" => "pi-<3>",
+        "success" => false,
+        "type" => "response"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "error" => %{"code" => -32603, "message" => "no key configured"},
+          "id" => 1,
+          "jsonrpc" => "2.0"
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :outbound,
+      message: %{
+        "id" => 2,
+        "method" => "session/new",
+        "params" => %{"cwd" => "<sandbox>/project"}
+      }
+    },
+    result: %{tag: :ok, writes: [%{"id" => "pi-<6>", "type" => "new_session"}]}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "new_session",
+        "data" => %{},
+        "id" => "pi-<6>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{"id" => "pi-<7>", "type" => "get_state"},
+        %{"id" => "pi-<8>", "type" => "get_available_models"},
+        %{"id" => "pi-<9>", "type" => "get_available_thinking_levels"},
+        %{"id" => "pi-<10>", "type" => "get_commands"}
+      ]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_available_models",
+        "error" => "Not Configured",
+        "id" => "pi-<8>",
+        "success" => false,
+        "type" => "response"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "error" => %{"code" => -32603, "message" => "Not Configured"},
+          "id" => 2,
+          "jsonrpc" => "2.0"
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :outbound,
+      message: %{
+        "id" => 3,
+        "method" => "session/new",
+        "params" => %{"cwd" => "<sandbox>/project"}
+      }
+    },
+    result: %{tag: :ok, writes: [%{"id" => "pi-<11>", "type" => "new_session"}]}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "new_session",
+        "data" => %{},
+        "id" => "pi-<11>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{"id" => "pi-<12>", "type" => "get_state"},
+        %{"id" => "pi-<13>", "type" => "get_available_models"},
+        %{"id" => "pi-<14>", "type" => "get_available_thinking_levels"},
+        %{"id" => "pi-<15>", "type" => "get_commands"}
+      ]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_available_models",
+        "error" => "HTTP 403 forbidden",
+        "id" => "pi-<13>",
+        "success" => false,
+        "type" => "response"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "error" => %{"code" => -32603, "message" => "HTTP 403 forbidden"},
+          "id" => 3,
+          "jsonrpc" => "2.0"
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :outbound,
+      message: %{
+        "id" => 4,
+        "method" => "session/new",
+        "params" => %{"cwd" => "<sandbox>/project"}
+      }
+    },
+    result: %{tag: :ok, writes: [%{"id" => "pi-<16>", "type" => "new_session"}]}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "new_session",
+        "data" => %{},
+        "id" => "pi-<16>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{"id" => "pi-<17>", "type" => "get_state"},
+        %{"id" => "pi-<18>", "type" => "get_available_models"},
+        %{"id" => "pi-<19>", "type" => "get_available_thinking_levels"},
+        %{"id" => "pi-<20>", "type" => "get_commands"}
+      ]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_available_models",
+        "error" => "permission denied",
+        "id" => "pi-<18>",
+        "success" => false,
+        "type" => "response"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "error" => %{"code" => -32603, "message" => "permission denied"},
+          "id" => 4,
+          "jsonrpc" => "2.0"
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :outbound,
+      message: %{
+        "id" => 5,
+        "method" => "session/new",
+        "params" => %{"cwd" => "<sandbox>/project"}
+      }
+    },
+    result: %{tag: :ok, writes: [%{"id" => "pi-<21>", "type" => "new_session"}]}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "new_session",
+        "data" => %{},
+        "id" => "pi-<21>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{"id" => "pi-<22>", "type" => "get_state"},
+        %{"id" => "pi-<23>", "type" => "get_available_models"},
+        %{"id" => "pi-<24>", "type" => "get_available_thinking_levels"},
+        %{"id" => "pi-<25>", "type" => "get_commands"}
+      ]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_available_models",
+        "error" => "API key monthly quota exceeded",
+        "id" => "pi-<23>",
+        "success" => false,
+        "type" => "response"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "error" => %{"code" => -32603, "message" => "API key monthly quota exceeded"},
+          "id" => 5,
+          "jsonrpc" => "2.0"
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :outbound,
+      message: %{
+        "id" => 6,
+        "method" => "session/new",
+        "params" => %{"cwd" => "<sandbox>/project"}
+      }
+    },
+    result: %{tag: :ok, writes: [%{"id" => "pi-<26>", "type" => "new_session"}]}
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "new_session",
+        "data" => %{},
+        "id" => "pi-<26>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{"id" => "pi-<27>", "type" => "get_state"},
+        %{"id" => "pi-<28>", "type" => "get_available_models"},
+        %{"id" => "pi-<29>", "type" => "get_available_thinking_levels"},
+        %{"id" => "pi-<30>", "type" => "get_commands"}
+      ]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_available_models",
+        "error" => "429: API key rate limit reached",
+        "id" => "pi-<28>",
+        "success" => false,
+        "type" => "response"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "error" => %{"code" => -32603, "message" => "429: API key rate limit reached"},
+          "id" => 6,
+          "jsonrpc" => "2.0"
+        }
+      ],
+      tag: :messages
+    }
+  }
+]

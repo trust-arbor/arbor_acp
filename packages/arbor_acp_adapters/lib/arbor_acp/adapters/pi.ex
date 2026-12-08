@@ -31,6 +31,7 @@ defmodule Arbor.ACP.Adapters.Pi do
   alias Arbor.ACP.Adapters.Pi.Config
   alias Arbor.ACP.Adapters.Pi.Events
   alias Arbor.ACP.Adapters.Pi.Prompt
+  alias Arbor.ACP.Adapters.Pi.PromptError
   alias Arbor.ACP.Adapters.Pi.PromptFlow
   alias Arbor.ACP.Adapters.Pi.RPC
   alias Arbor.ACP.Adapters.Pi.Sessions
@@ -2334,6 +2335,19 @@ defmodule Arbor.ACP.Adapters.Pi do
   defp process_event(%{"type" => "agent_start"}, state),
     do: {:skip, PromptFlow.mark_model_started(state)}
 
+  # A provider failure fails the turn; a later successful message clears it
+  # (a retry recovered). The prompt is answered at agent_settled.
+  defp process_event(
+         %{"type" => "message_end", "message" => %{"role" => "assistant"} = message},
+         state
+       ),
+       do: {:skip, PromptFlow.assistant_message_end(message, state)}
+
+  # A failed or aborted automatic compaction fails the turn. Pi emits
+  # `compaction_end`; `auto_compaction_end` is the older name.
+  defp process_event(%{"type" => "compaction_end"} = event, state),
+    do: {:skip, PromptFlow.compaction_ended(event, state)}
+
   defp process_event(%{"type" => type} = event, state)
        when type in [
               "auto_compaction_start",
@@ -2341,6 +2355,7 @@ defmodule Arbor.ACP.Adapters.Pi do
               "auto_retry_start",
               "auto_retry_end"
             ] do
+    state = record_turn_failure(type, event, state)
     {:messages, Events.auto_status_messages(state.session_id, type, event), state}
   end
 
@@ -2363,6 +2378,14 @@ defmodule Arbor.ACP.Adapters.Pi do
     Logger.debug("[Pi Adapter] Unhandled event: #{inspect(event["type"])}")
     {:skip, state}
   end
+
+  defp record_turn_failure("auto_retry_end", event, state),
+    do: PromptFlow.retry_ended(event, state)
+
+  defp record_turn_failure("auto_compaction_end", event, state),
+    do: PromptFlow.compaction_ended(event, state)
+
+  defp record_turn_failure(_type, _event, state), do: state
 
   defp handle_extension_ui_request(%{"id" => id, "method" => "select"} = event, state)
        when is_binary(id) and id != "" do
@@ -2719,26 +2742,35 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp finish_prompt_error(event, state) do
     acp_id = state.pending_prompt.acp_id
-
-    error =
-      if auth_error?(event["error"]) do
-        auth_required_error(acp_id, state)
-      else
-        Envelope.error(acp_id, -32_603, to_string(event["error"] || "Pi prompt failed"))
-      end
+    error = prompt_error(acp_id, PromptError.from_reason(event["error"]), state)
 
     # Pi runs no turn for a prompt it refused, so the next queued prompt
     # starts now instead of waiting for an agent_settled that never comes.
     start_queued_after([error], %{state | pending_prompt: nil, text_acc: []})
   end
 
+  # A refused prompt or a failed turn carries Pi's (or the provider's) own
+  # message. Only a missing or rejected credential asks for login, with the
+  # adapter's auth methods; a quota, permission or provider error is an
+  # internal error.
+  defp prompt_error(acp_id, %{auth?: true, message: message}, state),
+    do:
+      Envelope.error(acp_id, Types.auth_required_code(), message, %{
+        "authMethods" => auth_methods(state.opts)
+      })
+
+  defp prompt_error(acp_id, %{message: message}, _state),
+    do: Envelope.error(acp_id, -32_603, message)
+
   defp finish_aborted_turn(state),
     do: start_queued_after([], %{state | aborted_turn: nil, last_usage: %{}})
 
   # Answers the active prompt now that its turn is over, and starts the next
   # queued prompt.
+  # A failed turn answers with Pi's error; the next queued prompt still
+  # starts, as after a refused prompt.
   defp settle_prompt(state) do
-    {response, state} = PromptFlow.settle(state)
+    {response, state} = PromptFlow.settle(state, &prompt_error(&1, &2, state))
     start_queued_after([response], state)
   end
 
@@ -3264,26 +3296,9 @@ defmodule Arbor.ACP.Adapters.Pi do
     )
   end
 
-  defp auth_error?(message) do
-    text = message |> to_string() |> String.downcase()
-
-    Enum.any?(
-      [
-        "api key",
-        "apikey",
-        "missing key",
-        "no key",
-        "not configured",
-        "unauthorized",
-        "authentication",
-        "permission denied",
-        "forbidden",
-        "401",
-        "403"
-      ],
-      &String.contains?(text, &1)
-    )
-  end
+  # The same narrow patterns as a failed prompt: a 403, "forbidden", a
+  # quota or "not configured" is not a login problem.
+  defp auth_error?(reason), do: PromptError.from_reason(reason).auth?
 
   defp truthy?(value), do: value in [true, "true", 1, "1"]
   defp blank_to_nil(""), do: nil

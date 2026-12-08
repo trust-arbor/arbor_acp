@@ -219,7 +219,22 @@ or newer for that event; the credential-free CLI suite records its reviewed
 version separately. A prompt that Pi 1.x answers with `disposition: "handled"`
 (an extension command or `input` handler consumed it) and that started no model
 run completes with `end_turn` at that reply, since Pi then sends no
-`agent_settled`. Thinking levels and models come from session configuration.
+`agent_settled`.
+
+A turn that fails (a provider error on the assistant message, automatic
+retries that give up, or an automatic compaction that fails or is aborted) is
+answered with a JSON-RPC error carrying the provider's message: a
+`429 {json}` body becomes `429: <message>`, the text is capped at 4,000
+characters, and exhausted retries add `(after N retries)`. A later successful
+message in the same turn clears the failure, since a retry recovered. A
+missing or rejected credential (401, "unauthorized", "authentication failed",
+an invalid, expired or missing API key, token or credentials) is
+AUTH_REQUIRED (`-32000`) with the adapter's auth methods; anything else,
+including 403, quota and permission errors, is `-32603`. A prompt Pi refuses
+is classified the same way. A cancelled prompt still answers `cancelled`, and
+the next queued prompt starts after a failed one.
+
+Thinking levels and models come from session configuration.
 Pi 0.81.0 and newer report the thinking levels the selected model supports; with
 Pi 0.80.x, which lacks that command, the adapter offers the static levels
 (`off` through `xhigh`).

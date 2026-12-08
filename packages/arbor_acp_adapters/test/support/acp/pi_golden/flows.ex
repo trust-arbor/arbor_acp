@@ -262,6 +262,20 @@ defmodule Arbor.ACP.Test.PiGolden.Flows do
   @spec agent_settled() :: Arbor.ACP.Test.PiGolden.step()
   def agent_settled, do: {:inbound, %{"type" => "agent_settled"}}
 
+  @doc """
+  A Pi `message_end` event for an assistant message that ended with
+  `stop_reason` (`"stop"`, `"toolUse"`, `"error"`, `"aborted"`, ...) and, for
+  a provider failure, Pi's `errorMessage`.
+  """
+  @spec message_end(String.t(), String.t() | nil) :: Arbor.ACP.Test.PiGolden.step()
+  def message_end(stop_reason, error_message \\ nil) do
+    message =
+      %{"role" => "assistant", "stopReason" => stop_reason}
+      |> then(&if error_message, do: Map.put(&1, "errorMessage", error_message), else: &1)
+
+    {:inbound, %{"type" => "message_end", "message" => message}}
+  end
+
   @doc "A Pi `agent_start` event: a model run started."
   @spec agent_start() :: Arbor.ACP.Test.PiGolden.step()
   def agent_start, do: {:inbound, %{"type" => "agent_start"}}
