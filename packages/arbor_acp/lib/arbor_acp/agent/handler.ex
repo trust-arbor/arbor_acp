@@ -107,7 +107,11 @@ defmodule Arbor.ACP.Agent.Handler do
   Optionally handle `session/cancel`.
 
   If this callback is not implemented, the runtime immediately completes the
-  active prompt with `"cancelled"`.
+  active prompt with `"cancelled"`. If it is, the prompt stays open until the
+  handler finishes it, and the runtime then answers it with the `"cancelled"`
+  stop reason, as ACP v1 requires: a different stop reason is replaced (other
+  fields of a response map are kept), and a prompt whose turn fails or times
+  out after the cancel gets `"cancelled"` instead of an error.
   """
   @callback handle_cancel(session_id :: String.t(), context(), state()) :: callback_result()
 

@@ -80,6 +80,34 @@ defmodule Arbor.ACP.AgentTest do
     end
   end
 
+  defmodule LateCancelAgent do
+    @behaviour Arbor.ACP.Agent.Handler
+
+    @impl true
+    def init(opts), do: {:ok, %{test_pid: Keyword.fetch!(opts, :test_pid)}}
+
+    @impl true
+    def handle_new_session(_params, _ctx, state), do: {:reply, "sess_late_cancel", state}
+
+    # Holds the handler until the test releases the prompt with its outcome.
+    @impl true
+    def handle_prompt(_session_id, _prompt, ctx, state) do
+      send(state.test_pid, {:prompt_waiting, self(), ctx.prompt_id})
+
+      receive do
+        {:release, :noreply} -> {:noreply, state}
+        {:release, {:reply, result}} -> {:reply, result, state}
+        {:release, {:error, reason}} -> {:error, reason, state}
+      end
+    end
+
+    @impl true
+    def handle_cancel(session_id, ctx, state) do
+      send(state.test_pid, {:cancel_seen, session_id, ctx.prompt_id})
+      {:noreply, state}
+    end
+  end
+
   defmodule CloseCancelAgent do
     @behaviour Arbor.ACP.Agent.Handler
 
@@ -334,6 +362,51 @@ defmodule Arbor.ACP.AgentTest do
 
       assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(task)
       assert_receive {:cancelled, ^session_id, ^prompt_id}
+    end
+
+    test "answers a cancelled prompt with cancelled when the handler reports another stop reason" do
+      ctx = start_late_cancel()
+      reply = %{"stopReason" => "end_turn", "_meta" => %{"kept" => true}}
+
+      cancel_then_release(ctx, {:reply, reply})
+
+      assert {:ok, %{"stopReason" => "cancelled", "_meta" => %{"kept" => true}}} =
+               Task.await(ctx.prompt)
+    end
+
+    test "answers a cancelled prompt with cancelled when its turn then fails" do
+      ctx = start_late_cancel()
+
+      cancel_then_release(ctx, {:error, :boom})
+
+      assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(ctx.prompt)
+    end
+
+    test "answers a cancelled prompt with cancelled when finished later with another reason" do
+      %{session_id: session_id, prompt_id: prompt_id} = ctx = start_late_cancel()
+
+      cancel_then_release(ctx, :noreply)
+      assert_receive {:cancel_seen, ^session_id, ^prompt_id}
+
+      assert :ok = Agent.finish_prompt(ctx.agent, prompt_id, "end_turn")
+      assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(ctx.prompt)
+    end
+
+    test "answers a cancelled prompt with cancelled when it times out" do
+      ctx = start_late_cancel(pending_request_timeout: 500)
+
+      cancel_then_release(ctx, :noreply)
+
+      assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(ctx.prompt)
+    end
+
+    test "still answers a prompt that times out without a cancel with an error" do
+      ctx = start_late_cancel(pending_request_timeout: 200)
+
+      send(ctx.runner, {:release, :noreply})
+
+      assert {:error, %{"code" => -32603, "message" => "Prompt timed out"}} =
+               Task.await(ctx.prompt)
     end
 
     test "agent can request permission, filesystem, and terminal operations from client" do
@@ -615,6 +688,40 @@ defmodule Arbor.ACP.AgentTest do
       assert {:ok, "{\"second\":true}", _transport} =
                Stdio.receive_message(transport)
     end
+  end
+
+  defp start_late_cancel(opts \\ []) do
+    {:ok, peer} = Memory.new_pair()
+
+    {:ok, agent} =
+      Agent.start_link(
+        [handler: LateCancelAgent, handler_opts: [test_pid: self()], transport: {:memory, peer}] ++
+          opts
+      )
+
+    {:ok, client} = Client.start_link(transport_mod: Memory, peer: peer, role: :client)
+    {:ok, %{"sessionId" => session_id}} = Client.new_session(client, "/tmp/project")
+
+    prompt = Task.async(fn -> Client.prompt(client, session_id, "wait") end)
+    assert_receive {:prompt_waiting, runner, prompt_id}
+
+    %{
+      agent: agent,
+      client: client,
+      session_id: session_id,
+      prompt: prompt,
+      prompt_id: prompt_id,
+      runner: runner
+    }
+  end
+
+  # Cancels the waiting prompt and, once the agent has taken the cancel, lets
+  # the handler return `outcome` for the prompt. The agent answers an unknown
+  # extension request itself, after every message sent before it.
+  defp cancel_then_release(ctx, outcome) do
+    :ok = Client.cancel(ctx.client, ctx.session_id)
+    assert {:error, _} = Client.extension_request(ctx.client, "_arbor_test/sync", %{})
+    send(ctx.runner, {:release, outcome})
   end
 
   defp start_raw_agent(handler, opts \\ []) do
