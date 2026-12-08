@@ -62,10 +62,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
       |> Maps.put_non_empty("images", images)
       |> Maps.put_present("streamingBehavior", params["streamingBehavior"])
 
+    prompt = %{acp_id: acp_id, msg_id: msg_id, cancel_requested: false, model_started?: false}
+
     state = %{
       state
       | session_id: params["sessionId"] || state.session_id,
-        pending_prompt: %{acp_id: acp_id, msg_id: msg_id, cancel_requested: false},
+        pending_prompt: prompt,
         text_acc: [],
         last_usage: %{},
         msg_counter: next_counter
@@ -168,6 +170,40 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
   @spec response_error?(String.t(), map(), state()) :: boolean()
   def response_error?(id, %{"success" => false}, %{pending_prompt: %{msg_id: id}}), do: true
   def response_error?(_id, _event, _state), do: false
+
+  @doc """
+  Records Pi's `agent_start` on the turn it belongs to: the active prompt, or
+  the aborted turn whose prompt was already answered.
+  """
+  @spec mark_model_started(state()) :: state()
+  def mark_model_started(%{pending_prompt: %{} = prompt} = state),
+    do: %{state | pending_prompt: Map.put(prompt, :model_started?, true)}
+
+  def mark_model_started(%{aborted_turn: %{} = turn} = state),
+    do: %{state | aborted_turn: Map.put(turn, :model_started?, true)}
+
+  def mark_model_started(state), do: state
+
+  @doc """
+  True when `event` is Pi's reply to `turn`'s prompt (the active prompt or an
+  aborted turn) saying that the input was handled without a model run.
+
+  Pi 1.x replies to `prompt` with `data.disposition`: `"started"`, `"queued"`
+  or `"handled"`. An extension command, or an `input` handler that returns
+  `handled`, consumes the input; Pi then emits no `agent_start` and no
+  `agent_settled`, so the reply is the only sign that the turn is over. A run
+  the extension starts itself (`agent_start` seen first) still settles on
+  `agent_settled`.
+  """
+  @spec handled_without_run?(String.t(), map(), map() | nil) :: boolean()
+  def handled_without_run?(
+        id,
+        %{"success" => true, "data" => %{"disposition" => "handled"}},
+        %{msg_id: id} = turn
+      ),
+      do: not Map.get(turn, :model_started?, false)
+
+  def handled_without_run?(_id, _event, _turn), do: false
 
   defp queue_info_update(session_id, queue_depth, running?) do
     AdapterEvents.session_info_update(session_id, %{

@@ -216,7 +216,10 @@ exclusive native ownership.
 `Pi` owns a managed subprocess for each loaded or resumed session and completes
 prompts at Pi's `agent_settled` boundary. The implementation requires Pi 0.80.4
 or newer for that event; the credential-free CLI suite records its reviewed
-version separately. Thinking levels and models come from session configuration.
+version separately. A prompt that Pi 1.x answers with `disposition: "handled"`
+(an extension command or `input` handler consumed it) and that started no model
+run completes with `end_turn` at that reply, since Pi then sends no
+`agent_settled`. Thinking levels and models come from session configuration.
 Pi 0.81.0 and newer report the thinking levels the selected model supports; with
 Pi 0.80.x, which lacks that command, the adapter offers the static levels
 (`off` through `xhigh`).

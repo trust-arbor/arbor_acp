@@ -262,6 +262,18 @@ defmodule Arbor.ACP.Test.PiGolden.Flows do
   @spec agent_settled() :: Arbor.ACP.Test.PiGolden.step()
   def agent_settled, do: {:inbound, %{"type" => "agent_settled"}}
 
+  @doc "A Pi `agent_start` event: a model run started."
+  @spec agent_start() :: Arbor.ACP.Test.PiGolden.step()
+  def agent_start, do: {:inbound, %{"type" => "agent_start"}}
+
+  @doc """
+  Pi's reply to the most recent `prompt` request, with the `disposition` Pi
+  1.x reports: `"started"`, `"queued"` or `"handled"` (an extension command
+  or input handler consumed the input without a model run).
+  """
+  @spec prompt_reply(String.t()) :: Arbor.ACP.Test.PiGolden.step()
+  def prompt_reply(disposition), do: {:respond, "prompt", %{"disposition" => disposition}}
+
   @doc "A Pi `tool_execution_start` event."
   @spec tool_start(String.t(), String.t(), map()) :: Arbor.ACP.Test.PiGolden.step()
   def tool_start(tool_call_id, tool_name, args) do

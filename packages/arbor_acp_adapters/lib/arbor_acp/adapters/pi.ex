@@ -1133,9 +1133,10 @@ defmodule Arbor.ACP.Adapters.Pi do
 
     {running, abort?, state} =
       case state.pending_prompt do
-        %{acp_id: acp_id, msg_id: msg_id} ->
+        %{acp_id: acp_id, msg_id: msg_id} = prompt ->
           response = Envelope.response(acp_id, %{"stopReason" => "cancelled"})
-          state = %{state | pending_prompt: nil, text_acc: [], aborted_turn: %{msg_id: msg_id}}
+          turn = %{msg_id: msg_id, model_started?: Map.get(prompt, :model_started?, false)}
+          state = %{state | pending_prompt: nil, text_acc: [], aborted_turn: turn}
           {[response], true, state}
 
         _none ->
@@ -2117,6 +2118,14 @@ defmodule Arbor.ACP.Adapters.Pi do
       event["success"] == false and match?(%{msg_id: ^id}, state.aborted_turn) ->
         finish_aborted_turn(state)
 
+      # Pi handled the input without a model run (an extension command or
+      # input handler consumed it), so no agent_settled follows.
+      PromptFlow.handled_without_run?(id, event, state.pending_prompt) ->
+        settle_prompt(state)
+
+      PromptFlow.handled_without_run?(id, event, state.aborted_turn) ->
+        finish_aborted_turn(state)
+
       true ->
         case Map.pop(state.pending_controls, id) do
           {nil, pending_controls} ->
@@ -2317,10 +2326,13 @@ defmodule Arbor.ACP.Adapters.Pi do
     {:skip, %{state | last_usage: %{}}}
   end
 
-  defp process_event(%{"type" => "agent_settled"}, state) do
-    {response, state} = PromptFlow.settle(state)
-    start_queued_after([response], state)
-  end
+  defp process_event(%{"type" => "agent_settled"}, state), do: settle_prompt(state)
+
+  # A model run started for the prompt, so it settles on agent_settled even if
+  # Pi's reply says the input was handled (an extension command that ran a
+  # turn of its own).
+  defp process_event(%{"type" => "agent_start"}, state),
+    do: {:skip, PromptFlow.mark_model_started(state)}
 
   defp process_event(%{"type" => type} = event, state)
        when type in [
@@ -2338,7 +2350,6 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp process_event(%{"type" => type}, state)
        when type in [
-              "agent_start",
               "turn_start",
               "turn_end",
               "message_start",
@@ -2723,6 +2734,13 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp finish_aborted_turn(state),
     do: start_queued_after([], %{state | aborted_turn: nil, last_usage: %{}})
+
+  # Answers the active prompt now that its turn is over, and starts the next
+  # queued prompt.
+  defp settle_prompt(state) do
+    {response, state} = PromptFlow.settle(state)
+    start_queued_after([response], state)
+  end
 
   # Answers `messages` and starts the next queued prompt, if any.
   defp start_queued_after(messages, state) do

@@ -197,7 +197,8 @@ defmodule Arbor.ACP.Adapters.Pi.RPCTest do
       assert new_state.pending_prompt == %{
                acp_id: "acp-prompt",
                msg_id: "msg-1",
-               cancel_requested: false
+               cancel_requested: false,
+               model_started?: false
              }
 
       assert new_state.msg_counter == 1

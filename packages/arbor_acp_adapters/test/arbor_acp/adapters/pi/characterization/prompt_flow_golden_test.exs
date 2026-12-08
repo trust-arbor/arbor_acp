@@ -37,7 +37,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
       and a buffered partial frame at exit being dropped;
     * `session/close` and `shutdown` discarding the active prompt and queue
       silently while the `msg-N` counter keeps counting, and unrelated
-      adapter messages being skipped.
+      adapter messages being skipped;
+    * a prompt Pi answers with `disposition: "handled"` and no `agent_start`
+      (an extension command) settling at that reply with `end_turn`, or
+      `cancelled` after a `session/cancel`, and starting the next queued
+      prompt; the same reply releasing a turn a setup aborted; and a
+      `handled` reply after `agent_start` waiting for `agent_settled`.
 
   Stream-event conversion is characterized by the stream_events area and
   slash-command expansion by the slash_commands area.
@@ -45,6 +50,9 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
   Mutation check (2026-09-20): changing the settled `stopReason` for a
   cancel-requested prompt from `"cancelled"` to `"end_turn"` fails
   `cancel_with_active_prompt_settles_as_cancelled`.
+
+  Mutation check (2026-12-08): settling on a `handled` reply even after
+  `agent_start` fails `handled_reply_after_agent_start_waits_for_agent_settled`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `PI_GOLDEN=update mix test <this file>[:line]`; that run rewrites the
@@ -307,6 +315,149 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
 
       assert %{messages: [%{"id" => 2}, %{"params" => %{"sessionId" => "default"}}, _]} =
                PiGolden.last_result(transcript)
+    end
+  end
+
+  describe "prompts Pi handles without a model run" do
+    test "handled_prompt_settles_with_end_turn_and_starts_the_queued_prompt" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext go"),
+            Flows.prompt(3, "second"),
+            {:note,
+             "An extension command consumed the input: Pi sends no agent_start and no agent_settled"},
+            Flows.prompt_reply("handled"),
+            Flows.prompt_reply("started"),
+            Flows.agent_start(),
+            Flows.text_delta("two"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_prompt_settles_with_end_turn_and_starts_the_queued_prompt",
+          steps
+        )
+
+      assert %{
+               tag: :messages_and_write,
+               messages: [
+                 %{"id" => 2, "result" => %{"stopReason" => "end_turn", "usage" => %{}}},
+                 _starting,
+                 _queue_info
+               ],
+               writes: [%{"type" => "prompt", "id" => "msg-2", "message" => "second"}]
+             } = Enum.at(transcript, 10).result
+
+      assert %{kind: :inbound, message: %{"data" => %{"disposition" => "handled"}}} =
+               Enum.at(transcript, 10).step
+
+      assert [
+               %{"id" => 2, "result" => %{"stopReason" => "end_turn"}},
+               %{
+                 "id" => 3,
+                 "result" => %{
+                   "stopReason" => "end_turn",
+                   "_meta" => %{"ex_mcp" => %{"text" => "two"}}
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+    end
+
+    test "handled_reply_after_agent_start_waits_for_agent_settled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext run"),
+            {:note, "The extension command started a model run of its own"},
+            Flows.agent_start(),
+            Flows.prompt_reply("handled"),
+            Flows.text_delta("ran"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_reply_after_agent_start_waits_for_agent_settled",
+          steps
+        )
+
+      assert %{
+               step: %{kind: :inbound, message: %{"data" => %{"disposition" => "handled"}}},
+               result: %{tag: :skip}
+             } = Enum.at(transcript, 10)
+
+      assert [
+               %{
+                 "id" => 2,
+                 "result" => %{
+                   "stopReason" => "end_turn",
+                   "_meta" => %{"ex_mcp" => %{"text" => "ran"}}
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+
+      assert %{messages: [%{"id" => 2}]} = PiGolden.last_result(transcript)
+    end
+
+    test "handled_prompt_cancelled_before_the_reply_answers_cancelled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext wait"),
+            Flows.cancel(),
+            Flows.prompt_reply("handled"),
+            Flows.prompt(3, "next")
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_prompt_cancelled_before_the_reply_answers_cancelled",
+          steps
+        )
+
+      assert [%{"id" => 2, "result" => %{"stopReason" => "cancelled"}}] =
+               responses(transcript) |> Enum.drop(1)
+
+      assert %{writes: [%{"type" => "prompt", "message" => "next"}]} =
+               PiGolden.last_result(transcript)
+    end
+
+    test "handled_reply_releases_the_turn_a_setup_aborted" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext wait"),
+            {:note, "The setup answers the prompt as cancelled; its turn still holds the queue"},
+            Flows.session_new(3),
+            {:respond, "new_session", %{}},
+            {:respond, "get_state", Flows.state_data()},
+            {:respond, "get_available_models", %{"models" => Flows.models()}},
+            {:respond, "get_available_thinking_levels", %{"levels" => ~w(off low medium high)}},
+            {:respond, "get_commands", %{"commands" => []}},
+            Flows.prompt(4, "after"),
+            {:respond, "prompt", %{"disposition" => "handled"}}
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "handled_reply_releases_the_turn_a_setup_aborted", steps)
+
+      assert ["/ext wait", "after"] =
+               for(
+                 %{"type" => "prompt", "message" => message} <- PiGolden.writes(transcript),
+                 do: message
+               )
+
+      assert %{
+               tag: :messages_and_write,
+               writes: [%{"type" => "prompt", "id" => "msg-2", "message" => "after"}]
+             } = PiGolden.last_result(transcript)
     end
   end
 

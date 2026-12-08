@@ -12,8 +12,9 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
 
   ACP requests: `:new`, `{:load, n}`, `{:resume, n}` (the `n`th known
   session, or an unknown id), `{:prompt, kind}` (a text prompt, a slash
-  command answered by Pi, a slash command Pi runs as a turn, or one the
-  adapter answers itself), `{:set_model, id}`, `:cancel` (`session/cancel`),
+  command answered by Pi, a slash command Pi runs as a turn, one Pi handles
+  without a model run, as an extension command does, or one the adapter
+  answers itself), `{:set_model, id}`, `:cancel` (`session/cancel`),
   `{:cancel_request, n}` (`$/cancel_request` for the `n`th unanswered
   request), `{:close, target}` and `{:delete, target}` (the current session
   or another one).
@@ -39,8 +40,11 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
   `__barrier_K__`) and reads the bridge until the barrier's update arrives.
   The Pi model answers like Pi does: a successful session change first
   settles a running turn, a prompt that arrives during a turn is rejected,
-  `abort` only marks the turn aborted (its `agent_end` and `agent_settled`
-  still come), and `get_state` reports the session Pi is on.
+  a prompt it accepts is answered with `disposition: "started"` and followed
+  by `agent_start`, a `/handled` command (an extension command) is answered
+  with `disposition: "handled"` and runs no turn, even during one, `abort`
+  only marks the turn aborted (its `agent_end` and `agent_settled` still
+  come), and `get_state` reports the session Pi is on.
 
   ## Invariants
 
@@ -180,6 +184,7 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
             {1, constant(:slash_session)},
             {1, constant(:slash_compact)},
             {1, constant(:slash_forward)},
+            {1, constant(:slash_handled)},
             {1, constant(:slash_notice)}
           ])}
        )},
@@ -356,6 +361,7 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
       case kind do
         :text -> {"prompt ##{id}", true}
         :slash_forward -> {"/unknowncmd ##{id}", true}
+        :slash_handled -> {"/handled ##{id}", false}
         :slash_session -> {"/session", false}
         :slash_compact -> {"/compact", false}
         :slash_notice -> {"/model", false}
@@ -548,13 +554,21 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
 
   defp reply_lines(%{"type" => "prompt"} = request, outcome, world) do
     cond do
+      # Pi runs an extension command before it checks for a running turn.
+      outcome == :ok and handled_command?(request["message"]) ->
+        {[success(request, %{"disposition" => "handled"})], world}
+
       request[:rejected?] ->
         {[failure(request, "Agent is already processing")], world}
 
       outcome == :ok ->
         tag = prompt_tag(request["message"])
         world = put_in(world.pi.turn, %{tag: tag, aborted?: false, ended?: false})
-        {[success(request, %{"disposition" => "immediate"})], world}
+
+        {[
+           success(request, %{"disposition" => "started"}),
+           event(%{"type" => "agent_start"})
+         ], world}
 
       true ->
         {[failure(request, "fake prompt failure")], world}
@@ -565,6 +579,8 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
     do: {[success(request, reply_data(request, world))], world}
 
   defp reply_lines(request, _outcome, world), do: {[failure(request, "fake failure")], world}
+
+  defp handled_command?(message), do: String.starts_with?(to_string(message), "/handled ")
 
   defp reply_data(%{"type" => "get_state"}, world) do
     %{

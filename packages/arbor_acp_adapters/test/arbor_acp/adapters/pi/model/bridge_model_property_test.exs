@@ -74,7 +74,21 @@ defmodule Arbor.ACP.Adapters.Pi.BridgeModelPropertyTest do
     {[:managed], "a slash prompt forwarded to Pi whose write failed stayed pending",
      [:open, :break, {:prompt, :slash_forward}, {:close, :current}]},
     {[:managed, :unmanaged], "a prompt Pi refused stranded the queued prompt",
-     [:open, {:prompt, :text}, {:prompt, :text}, {:reply, 0, :fail}]}
+     [:open, {:prompt, :text}, {:prompt, :text}, {:reply, 0, :fail}]},
+    {[:managed, :unmanaged], "a prompt Pi handled without a model run was never answered",
+     [:open, {:prompt, :slash_handled}, {:prompt, :text}, {:reply, 0, :ok}]},
+    {[:unmanaged], "a handled prompt that a setup cancelled held every later prompt",
+     [
+       :open,
+       {:prompt, :slash_handled},
+       :new,
+       {:reply, 1, :ok},
+       {:reply, 1, :ok},
+       {:reply, 1, :ok},
+       {:reply, 1, :ok},
+       {:reply, 1, :ok},
+       {:prompt, :text}
+     ]}
   ]
 
   describe "regressions" do
