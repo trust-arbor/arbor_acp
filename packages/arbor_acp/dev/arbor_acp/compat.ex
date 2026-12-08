@@ -51,17 +51,77 @@ defmodule Arbor.ACP.Compat do
 
   def validate_manifest(_manifest), do: {:error, :manifest_must_be_an_object}
 
-  @doc "Extracts the primary agent name from each bullet on the ACP agents page."
+  @doc """
+  Extracts the agent names listed on the ACP agents page.
+
+  Since December 2026 the page lists agents in a Markdown table whose first
+  column is headed `Agent`; each name there is plain text or a link. A page
+  without such a table is read in the older shape, a bulleted list where each
+  bullet starts with a link to the agent.
+  """
   @spec parse_catalog(binary()) :: {:ok, [String.t()]} | {:error, term()}
   def parse_catalog(markdown) when is_binary(markdown) do
+    lines = String.split(markdown, ~r/\r?\n/)
+
     agents =
-      ~r/^\s*[-*]\s+\[([^\]]+)\]\(https?:\/\/[^)]+\)/m
-      |> Regex.scan(markdown, capture: :all_but_first)
-      |> Enum.map(fn [name] -> String.trim(name) end)
+      case table_agents(lines, []) do
+        [] -> bullet_agents(markdown)
+        names -> names
+      end
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
       |> Enum.uniq()
       |> Enum.sort()
 
     if agents == [], do: {:error, :no_catalog_agents_found}, else: {:ok, agents}
+  end
+
+  defp bullet_agents(markdown) do
+    ~r/^\s*[-*]\s+\[([^\]]+)\]\(https?:\/\/[^)]+\)/m
+    |> Regex.scan(markdown, capture: :all_but_first)
+    |> Enum.map(fn [name] -> name end)
+  end
+
+  defp table_agents([header, separator | rest], acc) do
+    if agent_table_header?(header) and table_separator?(separator) do
+      {rows, rest} = Enum.split_while(rest, &table_row?/1)
+      table_agents(rest, acc ++ Enum.map(rows, &table_agent_name/1))
+    else
+      table_agents([separator | rest], acc)
+    end
+  end
+
+  defp table_agents(_lines, acc), do: acc
+
+  defp agent_table_header?(line) do
+    table_row?(line) and
+      line |> table_cells() |> List.first() |> String.downcase() == "agent"
+  end
+
+  defp table_separator?(line) do
+    table_row?(line) and Enum.all?(table_cells(line), &Regex.match?(~r/^:?-+:?$/, &1))
+  end
+
+  defp table_row?(line), do: String.starts_with?(String.trim_leading(line), "|")
+
+  # A name is a plain cell or a cell that starts with a link to the agent's
+  # site; any other link in a plain cell keeps only its text.
+  defp table_agent_name(row) do
+    cell = row |> table_cells() |> List.first()
+
+    case Regex.run(~r/^\[([^\]]+)\]\(https?:\/\/[^)]+\)/, cell, capture: :all_but_first) do
+      [name] -> name
+      nil -> Regex.replace(~r/\[([^\]]+)\]\([^)]*\)/, cell, "\\1")
+    end
+  end
+
+  defp table_cells(line) do
+    line
+    |> String.trim()
+    |> String.trim_leading("|")
+    |> String.trim_trailing("|")
+    |> String.split(~r/(?<!\\)\|/)
+    |> Enum.map(&(&1 |> String.replace("\\|", "|") |> String.trim()))
   end
 
   @doc "Builds the stable registry identity/version snapshot used by the manifest."

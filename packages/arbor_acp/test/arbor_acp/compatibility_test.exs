@@ -75,7 +75,52 @@ defmodule Arbor.ACP.CompatTest do
   end
 
   describe "parse_catalog/1" do
-    test "extracts only the primary link from agent bullets" do
+    test "reads plain and linked names from the first column of the agent table" do
+      markdown = """
+      # Agents
+
+      > [card] [Install from the registry](https://example.test/registry.md)
+
+      - [A bullet outside the table](https://example.test/bullet)
+
+      ## Manual setup
+
+      | Agent | Command or setup instructions |
+      | - | - |
+      | acp-llm-adapter | [Adapter for DeepSeek](https://example.test/adapter) |
+      | [Docker Agent (cagent)](https://example.test/cagent) | [Serve over ACP](https://example.test/docs) |
+      | [GitHub Copilot CLI](https://example.test/copilot) | [`copilot --acp`](https://example.test/a) ([preview](https://example.test/b)) |
+      | Docker's helper | `helper acp` |
+      | Pipe \\| Agent | `pipe acp` |
+
+      ## Add an Agent
+
+      | Client | Notes |
+      | :--- | :--- |
+      | Not An Agent | ignored |
+      """
+
+      assert {:ok,
+              [
+                "Docker Agent (cagent)",
+                "Docker's helper",
+                "GitHub Copilot CLI",
+                "Pipe | Agent",
+                "acp-llm-adapter"
+              ]} = ACPCompat.parse_catalog(markdown)
+    end
+
+    test "keeps only the text of a link that does not start the name cell" do
+      markdown = """
+      | Agent | Command |
+      |---|---|
+      | Foo ([site](https://example.test/foo)) | `foo acp` |
+      """
+
+      assert {:ok, ["Foo (site)"]} = ACPCompat.parse_catalog(markdown)
+    end
+
+    test "extracts only the primary link from agent bullets on the older page" do
       markdown = """
       # Agents
 
@@ -88,8 +133,23 @@ defmodule Arbor.ACP.CompatTest do
       assert {:ok, ["Agent One", "Agent Two"]} = ACPCompat.parse_catalog(markdown)
     end
 
-    test "fails closed when the page shape no longer contains agent bullets" do
+    test "fails closed when the page has neither an agent table nor agent bullets" do
       assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog("# Agents\nNo list")
+
+      other_table = """
+      | Client | Command |
+      | - | - |
+      | Zed | `zed` |
+      """
+
+      assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(other_table)
+
+      header_only = """
+      | Agent | Command |
+      | - | - |
+      """
+
+      assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(header_only)
     end
   end
 
