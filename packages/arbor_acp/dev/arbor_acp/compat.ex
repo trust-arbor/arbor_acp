@@ -57,15 +57,16 @@ defmodule Arbor.ACP.Compat do
   Since December 2026 the page lists agents in a Markdown table whose first
   column is headed `Agent`; each name there is plain text or a link. A page
   without such a table is read in the older shape, a bulleted list where each
-  bullet starts with a link to the agent.
+  bullet starts with a link to the agent. Fenced code blocks are skipped, and
+  a page with an agent table but no names in it fails closed.
   """
   @spec parse_catalog(binary()) :: {:ok, [String.t()]} | {:error, term()}
   def parse_catalog(markdown) when is_binary(markdown) do
-    lines = String.split(markdown, ~r/\r?\n/)
+    lines = markdown |> String.split(~r/\r?\n/) |> drop_fenced_code(nil, [])
 
     agents =
-      case table_agents(lines, []) do
-        [] -> bullet_agents(markdown)
+      case table_agents(lines, :no_table) do
+        :no_table -> bullet_agents(lines)
         names -> names
       end
       |> Enum.map(&String.trim/1)
@@ -76,22 +77,74 @@ defmodule Arbor.ACP.Compat do
     if agents == [], do: {:error, :no_catalog_agents_found}, else: {:ok, agents}
   end
 
-  defp bullet_agents(markdown) do
-    ~r/^\s*[-*]\s+\[([^\]]+)\]\(https?:\/\/[^)]+\)/m
-    |> Regex.scan(markdown, capture: :all_but_first)
-    |> Enum.map(fn [name] -> name end)
-  end
+  # Tables and bullets inside a fenced code block are examples, not agents. A
+  # fence that is never closed runs to the end of the page, as in CommonMark.
+  defp drop_fenced_code([], _fence, acc), do: Enum.reverse(acc)
 
-  defp table_agents([header, separator | rest], acc) do
-    if agent_table_header?(header) and table_separator?(separator) do
-      {rows, rest} = Enum.split_while(rest, &table_row?/1)
-      table_agents(rest, acc ++ Enum.map(rows, &table_agent_name/1))
-    else
-      table_agents([separator | rest], acc)
+  defp drop_fenced_code([line | rest], nil, acc) do
+    case Regex.run(~r/^ {0,3}(`{3,}|~{3,})/, line, capture: :all_but_first) do
+      [fence] -> drop_fenced_code(rest, fence, acc)
+      nil -> drop_fenced_code(rest, nil, [line | acc])
     end
   end
 
-  defp table_agents(_lines, acc), do: acc
+  defp drop_fenced_code([line | rest], fence, acc) do
+    case Regex.run(~r/^ {0,3}(`{3,}|~{3,})\s*$/, line, capture: :all_but_first) do
+      [close] ->
+        if closes_fence?(close, fence),
+          do: drop_fenced_code(rest, nil, acc),
+          else: drop_fenced_code(rest, fence, acc)
+
+      nil ->
+        drop_fenced_code(rest, fence, acc)
+    end
+  end
+
+  defp closes_fence?(close, fence) do
+    String.first(close) == String.first(fence) and byte_size(close) >= byte_size(fence)
+  end
+
+  defp bullet_agents(lines) do
+    Enum.flat_map(lines, fn line ->
+      case Regex.run(~r/^\s*[-*]\s+\[([^\]]+)\]\(https?:\/\/[^)]+\)/, line,
+             capture: :all_but_first
+           ) do
+        [name] -> [name]
+        nil -> []
+      end
+    end)
+  end
+
+  # Returns :no_table when the page has no agent table, the only case in which
+  # the bulleted shape is read.
+  defp table_agents([_header, separator | rest] = lines, found) do
+    if table_start?(lines) do
+      {rows, rest} = table_body(rest, [])
+      table_agents(rest, names_found(found) ++ Enum.map(rows, &table_agent_name/1))
+    else
+      table_agents([separator | rest], found)
+    end
+  end
+
+  defp table_agents(_lines, found), do: found
+
+  defp names_found(:no_table), do: []
+  defp names_found(names), do: names
+
+  defp table_start?([header, separator | _rest]),
+    do: agent_table_header?(header) and table_separator?(separator)
+
+  defp table_start?(_lines), do: false
+
+  # A body ends at the first line that is not a row, or where the next agent
+  # table starts without a blank line in between.
+  defp table_body([row | rest] = lines, acc) do
+    if table_row?(row) and not table_start?(lines),
+      do: table_body(rest, [row | acc]),
+      else: {Enum.reverse(acc), lines}
+  end
+
+  defp table_body([], acc), do: {Enum.reverse(acc), []}
 
   defp agent_table_header?(line) do
     table_row?(line) and
@@ -102,26 +155,38 @@ defmodule Arbor.ACP.Compat do
     table_row?(line) and Enum.all?(table_cells(line), &Regex.match?(~r/^:?-+:?$/, &1))
   end
 
-  defp table_row?(line), do: String.starts_with?(String.trim_leading(line), "|")
+  # Four spaces of indentation make an indented code block, not a table.
+  defp table_row?(line), do: Regex.match?(~r/^ {0,3}\|/, line)
 
-  # A name is a plain cell or a cell that starts with a link to the agent's
-  # site; any other link in a plain cell keeps only its text.
+  # A name is a plain cell or the text of a link that starts the cell; any
+  # other link in a plain cell keeps only its text. Link text may hold one
+  # level of brackets and a destination one level of parentheses.
   defp table_agent_name(row) do
     cell = row |> table_cells() |> List.first()
+    link = ~S"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\((?:[^()\s]|\([^()\s]*\))*\)"
 
-    case Regex.run(~r/^\[([^\]]+)\]\(https?:\/\/[^)]+\)/, cell, capture: :all_but_first) do
+    case Regex.run(Regex.compile!("^" <> link), cell, capture: :all_but_first) do
       [name] -> name
-      nil -> Regex.replace(~r/\[([^\]]+)\]\([^)]*\)/, cell, "\\1")
+      nil -> Regex.replace(Regex.compile!(link), cell, "\\1")
     end
   end
 
+  # Strips one leading pipe and one closing pipe that is not escaped, then
+  # splits on unescaped pipes. As in GitHub Flavored Markdown, a pipe inside
+  # inline code or a link also splits unless it is escaped.
   defp table_cells(line) do
     line
     |> String.trim()
-    |> String.trim_leading("|")
-    |> String.trim_trailing("|")
+    |> String.replace_prefix("|", "")
+    |> drop_closing_pipe()
     |> String.split(~r/(?<!\\)\|/)
     |> Enum.map(&(&1 |> String.replace("\\|", "|") |> String.trim()))
+  end
+
+  defp drop_closing_pipe(cells) do
+    if String.ends_with?(cells, "|") and not String.ends_with?(cells, "\\|"),
+      do: binary_part(cells, 0, byte_size(cells) - 1),
+      else: cells
   end
 
   @doc "Builds the stable registry identity/version snapshot used by the manifest."

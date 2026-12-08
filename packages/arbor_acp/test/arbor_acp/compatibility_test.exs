@@ -120,6 +120,89 @@ defmodule Arbor.ACP.CompatTest do
       assert {:ok, ["Foo (site)"]} = ACPCompat.parse_catalog(markdown)
     end
 
+    test "reads link text with brackets and destinations with parentheses" do
+      markdown = """
+      | Agent | Command |
+      | - | - |
+      | [Agent [beta]](https://example.test/beta) | `beta acp` |
+      | [Wiki](https://example.test/wiki/Wiki_(agent)) | `wiki acp` |
+      | Foo ([bar](https://example.test/wiki/Foo_(bar))) | `foo acp` |
+      | [Docs](/docs/docs) (preview) | `docs acp` |
+      """
+
+      assert {:ok, ["Agent [beta]", "Docs", "Foo (bar)", "Wiki"]} =
+               ACPCompat.parse_catalog(markdown)
+    end
+
+    test "ignores tables and bullets in code blocks" do
+      markdown = """
+      ```markdown
+      | Agent | Command |
+      | - | - |
+      | Fenced Example | `example acp` |
+      ```
+
+      ~~~~
+      - [Fenced Bullet](https://example.test/fenced)
+      ~~~
+      ~~~~
+
+          | Agent | Command |
+          | - | - |
+          | Indented Example | `example acp` |
+
+      | Agent | Command |
+      | - | - |
+      | Real | `real acp` |
+      """
+
+      assert {:ok, ["Real"]} = ACPCompat.parse_catalog(markdown)
+
+      fenced_bullet_only = """
+      ```
+      - [Fenced Bullet](https://example.test/fenced)
+      ```
+      """
+
+      assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(fenced_bullet_only)
+    end
+
+    test "ends a table where the next agent table starts" do
+      markdown = """
+      | Agent | Command |
+      | - | - |
+      | One | `one` |
+      | Agent | Command |
+      | :--- | :--- |
+      | Two | `two` |
+      """
+
+      assert {:ok, ["One", "Two"]} = ACPCompat.parse_catalog(markdown)
+    end
+
+    test "strips only one outer pipe from each side of a row" do
+      markdown = """
+      || Agent | Command |
+      || - | - |
+      || Shifted | `shifted acp` |
+
+      | Agent | Command |
+      | - | - |
+      || `second column` |
+      | Escaped \\|
+      """
+
+      assert {:ok, ["Escaped |"]} = ACPCompat.parse_catalog(markdown)
+
+      bad_separator = """
+      | Agent | Command |
+      | - ||
+      | Foo | `foo acp` |
+      """
+
+      assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(bad_separator)
+    end
+
     test "extracts only the primary link from agent bullets on the older page" do
       markdown = """
       # Agents
@@ -145,6 +228,27 @@ defmodule Arbor.ACP.CompatTest do
       assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(other_table)
 
       header_only = """
+      | Agent | Command |
+      | - | - |
+      """
+
+      assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(header_only)
+    end
+
+    test "fails closed on an empty agent table even when the page has bullets" do
+      markdown = """
+      - [ACP Registry](https://example.test/registry)
+
+      | Agent | Command |
+      | - | - |
+      | | `nameless acp` |
+      """
+
+      assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(markdown)
+
+      header_only = """
+      - [ACP Registry](https://example.test/registry)
+
       | Agent | Command |
       | - | - |
       """
