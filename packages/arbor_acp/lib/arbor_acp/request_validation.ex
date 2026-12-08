@@ -264,7 +264,7 @@ defmodule Arbor.ACP.RequestValidation do
 
   Most update kinds are returned unchanged or rejected. For the opt-in
   `notice`, `compaction_update` and `compaction_summary_chunk` kinds the result
-  matches the ACP SDK 2.12.0 v1 deserializer: an invalid optional value
+  matches the ACP SDK 2.13.2 v1 deserializer: an invalid optional value
   (including the notification's own `_meta`) is removed instead of rejecting
   the update, and invalid summary items are skipped. Missing or invalid
   required fields still reject the update.
@@ -519,7 +519,7 @@ defmodule Arbor.ACP.RequestValidation do
   defp valid_session_update?(_update), do: false
 
   # `notice`, `compaction_update` and `compaction_summary_chunk` mirror the ACP
-  # SDK 2.12.0 v1 deserializer (zSessionNotification), which the schema marks
+  # SDK 2.13.2 v1 deserializer (zSessionNotification), which the schema marks
   # with x-deserialize-default-on-error / x-deserialize-skip-invalid-items.
   # Required fields must be valid. Severity and status are open string unions,
   # and only the notice title has a minimum length. An invalid optional value is

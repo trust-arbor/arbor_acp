@@ -113,7 +113,7 @@ defmodule Arbor.ACP.RequestValidationTest do
     assert {:error, :invalid_params} = RequestValidation.validate_session_update(%{})
   end
 
-  describe "opt-in notice and compaction updates (ACP SDK 2.12.0 v1 schema)" do
+  describe "opt-in notice and compaction updates (ACP SDK 2.13.2 v1 schema)" do
     test "accept every schema-valid shape, including open severity and status strings" do
       text = %{"type" => "text", "text" => "Kept the failing test names"}
 

@@ -1,6 +1,6 @@
 # MCP-over-ACP
 
-**UNSTABLE.** This follows the ACP SDK 2.12.0 unstable v1 schema (`McpServerAcp`,
+**UNSTABLE.** This follows the ACP SDK 2.13.2 unstable v1 schema (`McpServerAcp`,
 `MessageMcpRequest`, `MessageMcpNotification`, `MessageMcpResponse`,
 `McpRequestId`, `McpError`, `mcpCapabilities.acp`). SDK 2.x moved them out of
 the default v1 schema into `schema/v1/schema.unstable.json` and added optional
@@ -320,7 +320,7 @@ no response channel.
 The SDK's v1 apps do not implement MCP-over-ACP. Its draft-v2 API does, and only speaks protocol version 2. ArborACP
 speaks protocol 1 and answers a version-2 initialize by negotiating down to 1,
 so a live draft-v2 handshake cannot exercise this binding. The wire shapes are
-the same in both schemas. Tests check encoded messages against the SDK 2.12.0
+the same in both schemas. Tests check encoded messages against the SDK 2.13.2
 unstable v1 zod schemas (`zMcpServerAcp`, `zMessageMcpRequest`,
 `zMessageMcpNotification`, `zMessageMcpResponse`, `zMcpError`).
 

@@ -674,7 +674,7 @@ defmodule Arbor.ACP.Integration.ACPInteropTest do
     ]
 
     @tag :tmp_dir
-    test "ArborACP accepts, rejects and salvages exactly as the SDK 2.12.0 client does",
+    test "ArborACP accepts, rejects and salvages exactly as the SDK 2.13.2 client does",
          %{tmp_dir: tmp_dir} = context do
       skip_without_node(context)
 
