@@ -4,24 +4,27 @@
     "source": "https://agentclientprotocol.com/get-started/agents.md",
     "agents": [
       "AgentPool",
+      "Ante",
       "Augment Code",
       "AutoDev",
       "Blackbox AI",
       "Bub",
       "CUGA",
-      "Claude Agent",
+      "Claude Agent SDK",
       "Claw Orchestrator",
       "Cline",
       "Code Assistant",
       "Codex CLI",
       "Command Code",
       "Construct",
+      "Crumb",
       "Cursor",
-      "Docker's cagent",
+      "Docker Agent (cagent)",
       "Factory Droid",
       "Gemini CLI",
-      "GitHub Copilot",
+      "GitHub Copilot CLI",
       "Goose",
+      "Grok Build",
       "Hermes Agent",
       "Imagera Code",
       "Inferpal",
@@ -47,6 +50,7 @@
       "VT Code",
       "WrongStack",
       "ZenCODE",
+      "a13n Harness UI",
       "acp-llm-adapter",
       "crow-cli",
       "fast-agent",
@@ -78,7 +82,7 @@
       },
       {
         "id": "autohand",
-        "version": "0.9.12"
+        "version": "0.9.14"
       },
       {
         "id": "bob",
@@ -86,7 +90,7 @@
       },
       {
         "id": "claude-acp",
-        "version": "0.113.0"
+        "version": "0.115.1"
       },
       {
         "id": "cline",
@@ -94,11 +98,11 @@
       },
       {
         "id": "codebuddy-code",
-        "version": "2.187.0"
+        "version": "2.190.0"
       },
       {
         "id": "codex-acp",
-        "version": "2.12.1"
+        "version": "2.13.0"
       },
       {
         "id": "cortex-code",
@@ -110,11 +114,11 @@
       },
       {
         "id": "crow-cli",
-        "version": "0.1.51"
+        "version": "0.1.52"
       },
       {
         "id": "cursor",
-        "version": "2026.11.22"
+        "version": "2026.12.04"
       },
       {
         "id": "deepagents",
@@ -122,19 +126,19 @@
       },
       {
         "id": "devin",
-        "version": "3000.15.14"
+        "version": "3000.16.16"
       },
       {
         "id": "dimcode",
-        "version": "0.5.35"
+        "version": "0.5.38"
       },
       {
         "id": "dirac",
-        "version": "0.6.3"
+        "version": "0.6.4"
       },
       {
         "id": "factory-droid",
-        "version": "1.23.0"
+        "version": "1.29.0"
       },
       {
         "id": "fast-agent",
@@ -142,11 +146,15 @@
       },
       {
         "id": "gemini",
-        "version": "0.71.1"
+        "version": "0.72.1"
       },
       {
         "id": "github-copilot-cli",
-        "version": "1.0.117"
+        "version": "1.0.123"
+      },
+      {
+        "id": "gitlab-duo",
+        "version": "10.8.0"
       },
       {
         "id": "glm-acp-agent",
@@ -154,11 +162,11 @@
       },
       {
         "id": "goose",
-        "version": "1.61.1"
+        "version": "1.62.0"
       },
       {
         "id": "grok-build",
-        "version": "1.0.94"
+        "version": "1.0.108"
       },
       {
         "id": "harn",
@@ -166,7 +174,7 @@
       },
       {
         "id": "junie",
-        "version": "4171.7.0"
+        "version": "4231.4.0"
       },
       {
         "id": "kilo",
@@ -174,7 +182,7 @@
       },
       {
         "id": "kimchi",
-        "version": "1.42.4"
+        "version": "1.50.0"
       },
       {
         "id": "kimi",
@@ -182,15 +190,15 @@
       },
       {
         "id": "kimi-code",
-        "version": "2.8.1"
+        "version": "2.9.1"
       },
       {
         "id": "kiro",
-        "version": "3.6.2"
+        "version": "3.10.0"
       },
       {
         "id": "minimax-code",
-        "version": "0.8.0"
+        "version": "0.8.5"
       },
       {
         "id": "minion-code",
@@ -198,23 +206,23 @@
       },
       {
         "id": "mistral-vibe",
-        "version": "3.1.4"
+        "version": "3.2.1"
       },
       {
         "id": "muse-code",
-        "version": "1.4.24"
+        "version": "1.4.28"
       },
       {
         "id": "nova",
-        "version": "1.1.69"
+        "version": "1.1.70"
       },
       {
         "id": "opencode",
-        "version": "2.4.2"
+        "version": "2.4.6"
       },
       {
         "id": "opencode-v2",
-        "version": "2.4.2"
+        "version": "2.4.6"
       },
       {
         "id": "pi-acp",
@@ -226,11 +234,11 @@
       },
       {
         "id": "qoder",
-        "version": "1.1.101"
+        "version": "1.1.108"
       },
       {
         "id": "qwen-code",
-        "version": "0.29.0"
+        "version": "0.29.7"
       },
       {
         "id": "sigit",
@@ -279,7 +287,7 @@
   "interopAgents": [
     {
       "id": "claude-acp",
-      "catalogName": "Claude Agent",
+      "catalogName": "Claude Agent SDK",
       "tier": "initialize",
       "command": [
         "npx",
