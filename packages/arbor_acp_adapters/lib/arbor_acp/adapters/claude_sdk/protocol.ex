@@ -144,13 +144,23 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Protocol do
     control_request(request_id, request)
   end
 
-  @doc "Builds a user message for a prompt turn."
+  @doc """
+  Builds a user message for a prompt turn.
+
+  The message carries a fresh `uuid`, as the SDK's `SDKUserMessage` does.
+  Claude Code names it in the `user_message_uuids` (older CLIs:
+  `user_message_uuid`) of the result that answers the prompt, and in the
+  `still_queued` / `cancelled` lists of an `interrupt` response, so the
+  adapter can tell its own prompt's result from one of a turn Claude Code
+  started on its own.
+  """
   @spec user_message(String.t() | nil, list() | String.t()) :: {:ok, map()} | {:error, String.t()}
   def user_message(session_id, prompt) do
     with {:ok, content} <- prompt_content(prompt) do
       {:ok,
        %{
          "type" => "user",
+         "uuid" => SessionStore.new_uuid(),
          "session_id" => session_id || "",
          "message" => %{"role" => "user", "content" => content},
          "parent_tool_use_id" => nil

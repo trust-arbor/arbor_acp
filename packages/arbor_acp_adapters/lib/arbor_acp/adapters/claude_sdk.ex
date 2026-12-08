@@ -89,7 +89,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :fast_mode_enabled,
     :current_agent,
     :pending_prompt_id,
+    :pending_prompt_uuid,
     :cancelled_prompt_id,
+    :interrupted_result_owed?,
     :active_prompt_session_id,
     :init_response,
     :bypass_allowed?,
@@ -152,6 +154,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :fast_mode_enabled,
     :current_agent,
     :pending_prompt_id,
+    # The `uuid` stamped on the user message of `pending_prompt_id`. A result
+    # that names it answers the prompt even when Claude Code started the turn
+    # on its own (see Mapper.handle_result/2).
+    :pending_prompt_uuid,
     # The pending prompt a `session/cancel` targeted. Claude Code answers an
     # interrupt with an ordinary result, so this is what makes the prompt end
     # `cancelled` whenever it settles.
@@ -167,6 +173,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # for a session id it has not been given yet).
     auto_fallback_warned?: false,
     auto_fallback_pending?: false,
+    # True after an interrupt dropped the cancelled prompt from Claude Code's
+    # queue: the turn it stopped was not the prompt's, and that turn's aborted
+    # result is still to come (see Mapper.interrupt_receipt/4).
+    interrupted_result_owed?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
     # increments accumulated for the turn being answered.
@@ -636,6 +646,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     %{
       state
       | pending_prompt_id: nil,
+        pending_prompt_uuid: nil,
         cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         text_acc: [],
@@ -1279,14 +1290,26 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   defp handle_notification("session/cancel", %{"params" => params}, state) do
     session_id = params["sessionId"] || state.active_prompt_session_id || state.session_id
     {cancelled_messages, state} = cancel_queued_prompts(state, session_id)
-    request_id = control_id("interrupt")
-    state = %{state | pending_controls: Map.put(state.pending_controls, request_id, :interrupt)}
     {settled_messages, writes, state} = cancel_pending_prompt(state, session_id)
+    request_id = control_id("interrupt")
 
-    # The interrupt goes first: a queued prompt that the settle below starts
-    # must reach Claude Code after it.
+    state = %{
+      state
+      | pending_controls: Map.put(state.pending_controls, request_id, interrupt_control(state))
+    }
+
+    # `cancel_queued` (Claude Code's `interrupt_cancel_queued_v1`, ignored by
+    # older CLIs) also drops what waits in Claude Code's queue, such as the
+    # prompt itself when it waits behind a turn Claude Code started on its
+    # own, and task notifications that would start another such turn: a
+    # cancel stops the session's work, as claude-agent-acp's v2 cancel does.
+    # The interrupt goes first, so a queued prompt that the settle above
+    # started reaches Claude Code after it and is not dropped.
     data = [
-      ClaudeProtocol.control_request(request_id, %{"subtype" => "interrupt"})
+      ClaudeProtocol.control_request(request_id, %{
+        "subtype" => "interrupt",
+        "cancel_queued" => true
+      })
       |> ClaudeProtocol.line()
       | writes
     ]
@@ -2413,7 +2436,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       | session_id: nil,
         claude_session_id: nil,
         pending_prompt_id: nil,
+        pending_prompt_uuid: nil,
         cancelled_prompt_id: nil,
+        interrupted_result_owed?: false,
         active_prompt_session_id: nil,
         prompt_queue: PromptQueue.new(),
         text_acc: [],
@@ -2437,6 +2462,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           %{
             state
             | pending_prompt_id: id,
+              pending_prompt_uuid: message["uuid"],
               cancelled_prompt_id: nil,
               active_prompt_session_id: session_id || state.session_id,
               session_id: session_id || state.session_id,
@@ -2614,6 +2640,15 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
   defp cancel_pending_prompt(state, _session_id), do: {[], [], state}
 
+  # The interrupt of a cancel that leaves its prompt pending carries the
+  # prompt, whose uuid the receipt may list as dropped from Claude Code's
+  # queue (Mapper.interrupt_receipt/4).
+  defp interrupt_control(%{pending_prompt_id: id, cancelled_prompt_id: id} = state)
+       when not is_nil(id),
+       do: {:interrupt, id, state.pending_prompt_uuid}
+
+  defp interrupt_control(_state), do: :interrupt
+
   defp cancel_active_prompt(%{pending_prompt_id: nil} = state, _session_id), do: {[], state}
 
   defp cancel_active_prompt(%{active_prompt_session_id: session_id} = state, session_id) do
@@ -2623,6 +2658,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       %{
         state
         | pending_prompt_id: nil,
+          pending_prompt_uuid: nil,
           cancelled_prompt_id: nil,
           active_prompt_session_id: nil,
           text_acc: [],

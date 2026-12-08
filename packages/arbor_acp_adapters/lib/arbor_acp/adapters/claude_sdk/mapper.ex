@@ -23,6 +23,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
   @auth_errors ~w(authentication_failed oauth_org_not_allowed billing_error)
 
+  # `result.origin.kind` values of a turn that Claude Code started on its own:
+  # a background task's notification, or a peer, coordinator or observer
+  # message it handled. Mirrors claude-agent-acp AUTONOMOUS_RESULT_ORIGINS
+  # (`src/result-end.ts`). Every other kind, and a missing origin, is the
+  # client's turn: an unknown future kind fails open, because a client result
+  # taken for an autonomous one would leave the prompt waiting forever.
+  @autonomous_origins ~w(task-notification peer coordinator observer observer-activity)
+
   # Mode the session falls back to when Auto is selected but the current model
   # does not support it, and the one-per-session notice that announces it.
   # Both match claude-agent-acp `src/session-mode.ts` (#1025).
@@ -505,6 +513,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
         messages = initialization_updates(state)
         {messages, [], state}
 
+      {{:interrupt, prompt_id, uuid}, pending} ->
+        interrupt_receipt(response, prompt_id, uuid, %{state | pending_controls: pending})
+
       {_kind, pending} ->
         {[], [], %{state | pending_controls: pending}}
     end
@@ -516,6 +527,52 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   end
 
   defp handle_control_response(_event, state), do: {[], [], state}
+
+  # The receipt of the `interrupt` that `session/cancel` sent for the pending
+  # prompt `prompt_id`. Its `cancel_queued: true` makes Claude Code drop the
+  # messages still in its queue along with the interrupted turn, and list
+  # their uuids under `cancelled` (CLIs with `interrupt_cancel_queued_v1`).
+  # A prompt there waited behind a turn Claude Code started on its own, and
+  # will never run, so no result will answer it: it is answered now. A prompt
+  # under `still_queued` (a CLI that ignores `cancel_queued`) still runs after
+  # the interrupt; it stays pending, and its own result answers it
+  # `cancelled`. So does a prompt in neither list: it was running, and the
+  # interrupted result names it.
+  defp interrupt_receipt(
+         %{"cancelled" => cancelled},
+         prompt_id,
+         uuid,
+         %{pending_prompt_id: prompt_id} = state
+       )
+       when is_list(cancelled) and is_binary(uuid) do
+    if uuid in cancelled do
+      response = Envelope.response(prompt_id, %{"stopReason" => "cancelled"})
+
+      # The turn the interrupt stopped was not the prompt's, and its aborted
+      # result comes after this receipt. It ends that turn
+      # (end_autonomous_turn/2), also when it has no origin (a scheduler fire),
+      # so it cannot answer a queued prompt started below; its accumulators
+      # are left to it.
+      state = %{
+        state
+        | pending_prompt_id: nil,
+          pending_prompt_uuid: nil,
+          cancelled_prompt_id: nil,
+          active_prompt_session_id: nil,
+          background_subagents: MapSet.new(),
+          deferred_result: nil,
+          turn_model_usage: %{},
+          interrupted_result_owed?: true
+      }
+
+      {writes, state} = start_next_queued_prompt(state)
+      {[response], writes, state}
+    else
+      {[], [], state}
+    end
+  end
+
+  defp interrupt_receipt(_response, _prompt_id, _uuid, state), do: {[], [], state}
 
   defp handle_control_request(
          request_id,
@@ -1030,14 +1087,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   defp handle_user(_message, state), do: {[], [], state}
 
   defp handle_result(result, state) do
+    autonomous? = autonomous_result?(result, state) or owed_interrupted_result?(result, state)
+
     state =
-      state
+      %{state | interrupted_result_owed?: false}
       |> finalize_block()
       |> Map.put(
         :fast_mode_enabled,
         fast_mode_enabled?(result["fast_mode_state"], state.fast_mode_enabled)
       )
-      |> accumulate_model_usage(result)
+      |> accumulate_model_usage(result, not autonomous?)
 
     cond do
       not is_nil(state.deferred_result) and MapSet.size(state.background_subagents) == 0 ->
@@ -1046,6 +1105,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
       not is_nil(state.deferred_result) ->
         {[], [], state}
 
+      autonomous? ->
+        end_autonomous_turn(result, state)
+
       not is_nil(state.pending_prompt_id) and MapSet.size(state.background_subagents) > 0 and
           not cancel_requested?(state) ->
         defer_result(result, state)
@@ -1053,6 +1115,92 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
       true ->
         settle_result(result, state)
     end
+  end
+
+  # Claude Code starts a turn on its own, for example when a background task
+  # ends, and ends it with a result of its own. A prompt the client sends
+  # while that turn runs waits in Claude Code's queue when the turn has no
+  # tool round left to fold it into, and Claude Code runs it next. So a result
+  # with an autonomous origin does not answer the pending prompt, unless it
+  # names the prompt's uuid: then Claude Code folded the prompt into its turn,
+  # and that result is the prompt's answer (claude-agent-acp
+  # `answersPendingPrompt`). A prompt held for its background subagents
+  # (`deferred_result`) already has its result and settles at its follow-up's.
+  defp autonomous_result?(
+         %{"origin" => %{"kind" => kind}} = result,
+         %{deferred_result: nil} = state
+       )
+       when kind in @autonomous_origins,
+       do: not answers_prompt?(result, state.pending_prompt_uuid)
+
+  defp autonomous_result?(_result, _state), do: false
+
+  # After an interrupt dropped the cancelled prompt from Claude Code's queue
+  # (interrupt_receipt/4), the first result is the stopped turn's when it is
+  # aborted and names no pending prompt, whatever its origin (claude-agent-acp
+  # `AsyncTaskRuntime.startedByClaudeCode`). Any result ends the debt.
+  defp owed_interrupted_result?(
+         %{"terminal_reason" => reason} = result,
+         %{interrupted_result_owed?: true, deferred_result: nil} = state
+       )
+       when reason in ["aborted_streaming", "aborted_tools"],
+       do: not answers_prompt?(result, state.pending_prompt_uuid)
+
+  defp owed_interrupted_result?(_result, _state), do: false
+
+  # Newer CLIs list every prompt a turn consumed in `user_message_uuids`;
+  # older ones name only the last one in `user_message_uuid`.
+  defp answers_prompt?(_result, nil), do: false
+
+  defp answers_prompt?(%{"user_message_uuids" => uuids}, uuid) when is_list(uuids),
+    do: uuid in uuids
+
+  defp answers_prompt?(%{"user_message_uuid" => uuid}, uuid), do: true
+  defp answers_prompt?(_result, _uuid), do: false
+
+  # Ends a turn Claude Code started on its own. Its output already went to the
+  # client as it streamed; the result adds the context usage and a status, but
+  # neither its text, its stop reason nor its spend (left out of the turn
+  # tally, see accumulate_model_usage/3) belong to the prompt that waits. What
+  # the turn accumulated is dropped, so that prompt starts clean, and so are
+  # the background subagents counted meanwhile: the prompt has not run yet,
+  # so they are the autonomous turn's.
+  defp end_autonomous_turn(result, state) do
+    acp_session_id = session_id(state)
+    usage = format_usage(result["usage"] || %{})
+
+    status =
+      %{
+        "status" => "autonomous_turn_ended",
+        "origin" => get_in(result, ["origin", "kind"]),
+        "resultSubtype" => result["subtype"]
+      }
+      |> compact()
+
+    messages =
+      [
+        usage_update(acp_session_id, usage, result, state),
+        config_option_update(state),
+        AdapterEvents.session_info_update(acp_session_id, %{
+          "_meta" => %{"ex_mcp" => %{"claude_sdk" => status}}
+        })
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    state = %{
+      state
+      | text_acc: [],
+        thinking_acc: [],
+        thinking_blocks: [],
+        current_block_type: nil,
+        current_assistant_text_streamed?: false,
+        stream_message_id: nil,
+        tool_calls: %{},
+        background_subagents: MapSet.new(),
+        claude_session_id: result["session_id"] || state.claude_session_id
+    }
+
+    {messages, [], state}
   end
 
   @doc """
@@ -1166,6 +1314,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
     state = %{
       state
       | pending_prompt_id: nil,
+        pending_prompt_uuid: nil,
         cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         text_acc: [],
@@ -1864,15 +2013,18 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # `result.modelUsage` is a running total for the whole Claude process, not a
   # per-result figure, so a result's own spend is what it added to the previous
   # reading. Advance the reading on every result and fold the increment into
-  # the turn tally that `settle_result/2` reports and resets.
-  defp accumulate_model_usage(state, result) do
+  # the turn tally that `settle_result/2` reports and resets, unless the
+  # result ends a turn Claude Code started on its own (`count?` false): that
+  # spend is not the waiting prompt's.
+  defp accumulate_model_usage(state, result, count?) do
     reading = normalize_model_usage(result["modelUsage"])
     increment = model_usage_increment(reading, Map.get(state, :last_model_usage, %{}))
+    tally = Map.get(state, :turn_model_usage, %{})
 
     %{
       state
       | last_model_usage: reading,
-        turn_model_usage: add_model_usage(Map.get(state, :turn_model_usage, %{}), increment)
+        turn_model_usage: if(count?, do: add_model_usage(tally, increment), else: tally)
     }
   end
 
@@ -2023,6 +2175,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
           %{
             state
             | pending_prompt_id: queued.id,
+              pending_prompt_uuid: queued.message["uuid"],
               cancelled_prompt_id: nil,
               active_prompt_session_id: queued.session_id || state.session_id,
               session_id: queued.session_id || state.session_id,

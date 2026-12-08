@@ -762,6 +762,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDKTest do
 
       assert decoded["type"] == "control_request"
       assert decoded["request"]["subtype"] == "interrupt"
+      assert decoded["request"]["cancel_queued"] == true
       assert Map.has_key?(state.pending_controls, decoded["request_id"])
     end
 
@@ -838,7 +839,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDKTest do
         "params" => %{"sessionId" => "s1", "prompt" => [%{"type" => "text", "text" => "two"}]}
       }
 
-      assert {:ok, _line, state} = ClaudeSDK.translate_outbound(first, state)
+      assert {:ok, line, state} = ClaudeSDK.translate_outbound(first, state)
+      first_uuid = Jason.decode!(line)["uuid"]
+      assert state.pending_prompt_uuid == first_uuid
       assert {:ok, :skip, state} = ClaudeSDK.translate_outbound(second, state)
       assert PromptQueue.len(state.prompt_queue) == 1
 
@@ -854,9 +857,22 @@ defmodule Arbor.ACP.Adapters.ClaudeSDKTest do
                ClaudeSDK.translate_inbound(Jason.encode!(result), state)
 
       assert Enum.any?(messages, &(&1["id"] == 10))
-      assert Jason.decode!(write)["message"]["content"] == [%{"type" => "text", "text" => "two"}]
+      written = Jason.decode!(write)
+      assert written["message"]["content"] == [%{"type" => "text", "text" => "two"}]
       assert state.pending_prompt_id == 11
+      assert state.pending_prompt_uuid == written["uuid"]
+      assert written["uuid"] != first_uuid
       assert PromptQueue.empty?(state.prompt_queue)
+    end
+
+    test "stamps every user message with a fresh v4 uuid" do
+      {:ok, first} = Arbor.ACP.Adapters.ClaudeSDK.Protocol.user_message("s1", "hello")
+      {:ok, second} = Arbor.ACP.Adapters.ClaudeSDK.Protocol.user_message("s1", "hello")
+
+      v4 = ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+      assert first["uuid"] =~ v4
+      assert second["uuid"] =~ v4
+      assert first["uuid"] != second["uuid"]
     end
   end
 

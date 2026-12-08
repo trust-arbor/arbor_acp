@@ -354,6 +354,39 @@ defmodule Arbor.ACP.Test.ClaudeGolden.Flows do
      )}
   end
 
+  @doc """
+  The `uuid` of every SDK user message (prompt) the adapter wrote so far, in
+  order. Inside a step function the transcript is raw, so these are the real
+  uuids, which a result or an interrupt receipt names.
+  """
+  @spec prompt_uuids(ClaudeGolden.transcript()) :: [String.t()]
+  def prompt_uuids(transcript) do
+    for %{"type" => "user", "uuid" => uuid} <- ClaudeGolden.writes(transcript), do: uuid
+  end
+
+  @doc """
+  A Claude SDK `result` whose extra fields `fun` builds from the transcript so
+  far, for a result that names a prompt the adapter wrote (see
+  `prompt_uuids/1`).
+  """
+  @spec result_with((ClaudeGolden.transcript() -> map())) :: ClaudeGolden.step()
+  def result_with(fun) when is_function(fun, 1) do
+    {:inbound,
+     fn transcript ->
+       {:inbound, message} = result(fun.(transcript))
+       message
+     end}
+  end
+
+  @doc "A Claude SDK `result` naming the `index`-th prompt the adapter wrote in `user_message_uuids`."
+  @spec result_naming_prompt(integer(), map()) :: ClaudeGolden.step()
+  def result_naming_prompt(index \\ -1, overrides \\ %{}) do
+    result_with(fn transcript ->
+      uuid = transcript |> prompt_uuids() |> Enum.at(index)
+      Map.merge(%{"user_message_uuid" => uuid, "user_message_uuids" => [uuid]}, overrides)
+    end)
+  end
+
   @doc "A Claude SDK `can_use_tool` control request."
   @spec can_use_tool(String.t(), map()) :: ClaudeGolden.step()
   def can_use_tool(request_id \\ "req-1", overrides \\ %{}) do

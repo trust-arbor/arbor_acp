@@ -19,7 +19,7 @@
       tag: :ok,
       writes: [
         %{
-          "request" => %{"subtype" => "interrupt"},
+          "request" => %{"cancel_queued" => true, "subtype" => "interrupt"},
           "request_id" => "ex_mcp_interrupt_<1>",
           "type" => "control_request"
         }

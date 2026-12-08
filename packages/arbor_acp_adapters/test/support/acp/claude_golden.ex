@@ -91,10 +91,12 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
     * `{:note, text}` - recorded verbatim, no adapter call.
 
   A `fun` (accepted by `:outbound`, `:inbound`, `:fork_session`,
-  `:write_file` and `:read_file`) receives the *raw* transcript recorded so
-  far (real ids intact) and returns the map or path to use; the resolved value
-  is what gets recorded. A `:fork_session` fun is how a scenario forks at a
-  `messageId` an earlier step actually put on the wire.
+  `:write_file` and `:read_file`, and as the response of `:respond_control`)
+  receives the *raw* transcript recorded so far (real ids intact) and returns
+  the map or path to use; the resolved value is what gets recorded. A
+  `:fork_session` fun is how a scenario forks at a `messageId` an earlier
+  step actually put on the wire, and a `:respond_control` or `:inbound` fun
+  how a receipt or result names the `uuid` of a prompt the adapter wrote.
 
   ## Request ids
 
@@ -150,8 +152,12 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
     * an integer under an `"id"` key - always adapter-minted, see "Request
       ids" - becomes `"acp-<1>"`, `"acp-<2>"`, ... the same way;
     * a UUID first seen in a step is a scenario literal and is kept verbatim;
-      a UUID first seen in a result was minted by the adapter
-      (`SessionStore.fork_session/2`) and becomes `"<forked-1>"`;
+      a UUID first seen in a result was minted by the adapter: under a
+      `"uuid"` key it is the uuid of an SDK user message the adapter wrote
+      and becomes `"<prompt-uuid-1>"`, otherwise it is a session id from
+      `SessionStore.fork_session/2` and becomes `"<forked-1>"` (a later step
+      that echoes it, such as a result naming the prompt, shows the same
+      placeholder);
     * a `"fileSize"` becomes `"<bytes>"`: a session transcript embeds the
       sandbox path, whose length differs per run and per machine, so the
       byte count is pinned only as present;
@@ -224,7 +230,7 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
           | {:outbound, map() | (transcript() -> map())}
           | {:inbound, map() | (transcript() -> map())}
           | {:inbound_raw, String.t()}
-          | {:respond_control, String.t(), map()}
+          | {:respond_control, String.t(), map() | (transcript() -> map())}
           | {:respond_control_error, String.t(), String.t()}
           | {:list_sessions, map()}
           | {:fork_session, map() | (transcript() -> map())}
@@ -616,6 +622,7 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
   end
 
   defp execute({:respond_control, subtype, response}, state, transcript, ctx) do
+    response = if is_function(response, 1), do: response.(transcript), else: response
     message = control_response(transcript, subtype, %{"response" => response})
     execute({:inbound, message}, state, transcript, ctx)
   end
@@ -906,7 +913,7 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
     entries
   end
 
-  defp walk(binary, acc, _role) when is_binary(binary) do
+  defp walk(binary, acc, role) when is_binary(binary) do
     binary =
       acc.ctx.key_aliases
       |> Enum.reduce(binary, &String.replace(&2, &1, @sandbox_key_placeholder))
@@ -928,7 +935,7 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
     acc =
       @uuid_pattern
       |> Regex.scan(binary)
-      |> Enum.reduce(acc, fn [uuid], acc -> register_uuid(acc, uuid) end)
+      |> Enum.reduce(acc, fn [uuid], acc -> register_uuid(acc, uuid, role) end)
 
     {Regex.replace(@uuid_pattern, binary, fn uuid -> acc.uuids[uuid] end), acc}
   end
@@ -971,6 +978,7 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
 
   defp child_role("id"), do: :acp_id
   defp child_role("fileSize"), do: :file_size
+  defp child_role("uuid"), do: :uuid
   defp child_role(_key), do: :other
 
   defp normalize_runtime_home(binary) do
@@ -1004,19 +1012,24 @@ defmodule Arbor.ACP.Test.ClaudeGolden do
   end
 
   # A UUID first seen in a step is a scenario literal and stays verbatim; one
-  # first seen in a result was minted by SessionStore.fork_session/2.
-  defp register_uuid(%{uuids: uuids} = acc, uuid) when is_map_key(uuids, uuid), do: acc
+  # first seen in a result was minted by the adapter: the `uuid` of an SDK
+  # user message it wrote (Protocol.user_message/2), or a session id minted by
+  # SessionStore.fork_session/2.
+  defp register_uuid(%{uuids: uuids} = acc, uuid, _role) when is_map_key(uuids, uuid), do: acc
 
-  defp register_uuid(%{phase: :step, uuids: uuids} = acc, uuid),
+  defp register_uuid(%{phase: :step, uuids: uuids} = acc, uuid, _role),
     do: %{acc | uuids: Map.put(uuids, uuid, uuid)}
 
-  defp register_uuid(%{uuids: uuids, counters: counters} = acc, uuid) do
-    n = Map.get(counters, "forked", 0) + 1
+  defp register_uuid(acc, uuid, :uuid), do: mint_uuid_placeholder(acc, uuid, "prompt-uuid")
+  defp register_uuid(acc, uuid, _role), do: mint_uuid_placeholder(acc, uuid, "forked")
+
+  defp mint_uuid_placeholder(%{uuids: uuids, counters: counters} = acc, uuid, kind) do
+    n = Map.get(counters, kind, 0) + 1
 
     %{
       acc
-      | uuids: Map.put(uuids, uuid, "<forked-#{n}>"),
-        counters: Map.put(counters, "forked", n)
+      | uuids: Map.put(uuids, uuid, "<#{kind}-#{n}>"),
+        counters: Map.put(counters, kind, n)
     }
   end
 
