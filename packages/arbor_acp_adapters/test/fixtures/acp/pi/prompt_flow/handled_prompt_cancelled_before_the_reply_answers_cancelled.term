@@ -301,6 +301,29 @@
       }
     },
     result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [%{"id" => "pi-<6>", "type" => "get_state"}]
+    }
+  },
+  %Arbor.ACP.Test.PiGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "command" => "get_state",
+        "data" => %{
+          "cwd" => "<sandbox>/project",
+          "model" => %{"id" => "claude-sonnet-4", "provider" => "anthropic"},
+          "sessionFile" => "<sandbox>/sessions/pi-session.jsonl",
+          "sessionId" => "pi-session",
+          "thinkingLevel" => "medium"
+        },
+        "id" => "pi-<6>",
+        "success" => true,
+        "type" => "response"
+      }
+    },
+    result: %{
       messages: [
         %{
           "id" => 2,

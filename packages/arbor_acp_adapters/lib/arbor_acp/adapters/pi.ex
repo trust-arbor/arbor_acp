@@ -2150,11 +2150,20 @@ defmodule Arbor.ACP.Adapters.Pi do
         finish_aborted_turn(state)
 
       # Pi handled the input without a model run (an extension command or
-      # input handler consumed it), so no agent_settled follows.
+      # input handler consumed it), so no agent_settled follows, unless the
+      # command started a run it did not wait for: its agent_start can come
+      # after this reply. As pi-acp does, the turn ends only once a round
+      # trip to Pi shows no run started meanwhile.
       PromptFlow.handled_without_run?(id, event, state.pending_prompt) ->
-        settle_prompt(state)
+        confirm_handled(:pending_prompt, state)
 
       PromptFlow.handled_without_run?(id, event, state.aborted_turn) ->
+        confirm_handled(:aborted_turn, state)
+
+      PromptFlow.handled_confirmed?(id, state.pending_prompt) ->
+        settle_prompt(state)
+
+      PromptFlow.handled_confirmed?(id, state.aborted_turn) ->
         finish_aborted_turn(state)
 
       true ->
@@ -2819,6 +2828,21 @@ defmodule Arbor.ACP.Adapters.Pi do
 
       :empty ->
         inbound_messages(messages, state)
+    end
+  end
+
+  # Sends the read-only `get_state` whose reply confirms a handled turn
+  # (PromptFlow.handled_confirmed?/2). If it cannot be sent, the turn ends now.
+  defp confirm_handled(field, state) do
+    {id, request, state} = rpc(state, RPC.method(:get_state))
+    state = Map.update!(state, field, &Map.put(&1, :handled_probe, id))
+    data = RPC.line(request)
+
+    cond do
+      not state.managed? -> {:skip_and_write, data, state}
+      write_managed(data, state) == :ok -> {:skip, state}
+      field == :pending_prompt -> settle_prompt(state)
+      true -> finish_aborted_turn(state)
     end
   end
 

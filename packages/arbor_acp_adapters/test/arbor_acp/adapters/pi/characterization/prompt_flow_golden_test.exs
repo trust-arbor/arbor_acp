@@ -40,10 +40,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
       the closed session failing with `-32602` until a new session opens,
       and unrelated adapter messages being skipped;
     * a prompt Pi answers with `disposition: "handled"` and no `agent_start`
+      before the reply to the `get_state` the adapter then sends
       (an extension command) settling at that reply with `end_turn`, or
       `cancelled` after a `session/cancel`, and starting the next queued
-      prompt; the same reply releasing a turn a setup aborted; and a
-      `handled` reply after `agent_start` waiting for `agent_settled`;
+      prompt; the same replies releasing a turn a setup aborted; and a
+      `handled` reply before or after `agent_start` waiting for
+      `agent_settled`;
     * a failed turn (an assistant `message_end` with `stopReason: "error"`,
       an `auto_retry_end` with `success: false`, a failed or aborted
       non-manual `compaction_end`) answering with `-32603` and the
@@ -339,6 +341,8 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
             {:note,
              "An extension command consumed the input: Pi sends no agent_start and no agent_settled"},
             Flows.prompt_reply("handled"),
+            {:note, "The get_state round trip shows that no run started: the turn is over"},
+            {:respond, "get_state", Flows.state_data()},
             Flows.prompt_reply("started"),
             Flows.agent_start(),
             Flows.text_delta("two"),
@@ -354,6 +358,11 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
         )
 
       assert %{
+               step: %{kind: :inbound, message: %{"data" => %{"disposition" => "handled"}}},
+               result: %{tag: :skip_and_write, writes: [%{"type" => "get_state"}]}
+             } = Enum.at(transcript, 10)
+
+      assert %{
                tag: :messages_and_write,
                messages: [
                  %{"id" => 2, "result" => %{"stopReason" => "end_turn", "usage" => %{}}},
@@ -361,10 +370,7 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
                  _queue_info
                ],
                writes: [%{"type" => "prompt", "id" => "msg-2", "message" => "second"}]
-             } = Enum.at(transcript, 10).result
-
-      assert %{kind: :inbound, message: %{"data" => %{"disposition" => "handled"}}} =
-               Enum.at(transcript, 10).step
+             } = Enum.at(transcript, 12).result
 
       assert [
                %{"id" => 2, "result" => %{"stopReason" => "end_turn"}},
@@ -416,6 +422,42 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
       assert %{messages: [%{"id" => 2}]} = PiGolden.last_result(transcript)
     end
 
+    test "handled_reply_before_agent_start_waits_for_agent_settled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext run"),
+            {:note,
+             "The extension command started a run it did not wait for: Pi answers the " <>
+               "prompt before that run's agent_start"},
+            Flows.prompt_reply("handled"),
+            Flows.agent_start(),
+            {:respond, "get_state", Flows.state_data()},
+            Flows.text_delta("ran"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_reply_before_agent_start_waits_for_agent_settled",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "result" => %{
+                   "stopReason" => "end_turn",
+                   "_meta" => %{"ex_mcp" => %{"text" => "ran"}}
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+
+      assert %{messages: [%{"id" => 2}]} = PiGolden.last_result(transcript)
+    end
+
     test "handled_prompt_cancelled_before_the_reply_answers_cancelled" do
       steps =
         Flows.open_session(1) ++
@@ -423,6 +465,7 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
             Flows.prompt(2, "/ext wait"),
             Flows.cancel(),
             Flows.prompt_reply("handled"),
+            {:respond, "get_state", Flows.state_data()},
             Flows.prompt(3, "next")
           ]
 
@@ -453,7 +496,8 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
             {:respond, "get_available_thinking_levels", %{"levels" => ~w(off low medium high)}},
             {:respond, "get_commands", %{"commands" => []}},
             Flows.prompt(4, "after"),
-            {:respond, "prompt", %{"disposition" => "handled"}}
+            {:respond, "prompt", %{"disposition" => "handled"}},
+            {:respond, "get_state", Flows.state_data()}
           ]
 
       transcript =

@@ -278,9 +278,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
   Pi 1.x replies to `prompt` with `data.disposition`: `"started"`, `"queued"`
   or `"handled"`. An extension command, or an `input` handler that returns
   `handled`, consumes the input; Pi then emits no `agent_start` and no
-  `agent_settled`, so the reply is the only sign that the turn is over. A run
-  the extension starts itself (`agent_start` seen first) still settles on
-  `agent_settled`.
+  `agent_settled`, so the reply is the only sign that the turn is over. An
+  extension can also start a run itself and not wait for it, and that run's
+  `agent_start` can follow the reply: the adapter ends the turn only when
+  the reply to a `get_state` sent after it comes with no `agent_start`
+  before it (`handled_confirmed?/2`). A run whose `agent_start` came first
+  settles on `agent_settled`.
   """
   @spec handled_without_run?(String.t(), map(), map() | nil) :: boolean()
   def handled_without_run?(
@@ -291,6 +294,17 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
       do: not Map.get(turn, :model_started?, false)
 
   def handled_without_run?(_id, _event, _turn), do: false
+
+  @doc """
+  True when `id` answers the `get_state` sent after `turn`'s handled reply,
+  and no `agent_start` came in between: Pi ran no model for the input, and
+  the turn is over.
+  """
+  @spec handled_confirmed?(term(), map() | nil) :: boolean()
+  def handled_confirmed?(id, %{handled_probe: id} = turn) when not is_nil(id),
+    do: not Map.get(turn, :model_started?, false)
+
+  def handled_confirmed?(_id, _turn), do: false
 
   defp queue_info_update(session_id, queue_depth, running?) do
     AdapterEvents.session_info_update(session_id, %{
