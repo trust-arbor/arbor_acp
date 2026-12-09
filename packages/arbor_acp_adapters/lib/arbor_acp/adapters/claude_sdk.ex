@@ -2635,9 +2635,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
        when not is_nil(id) do
     state = %{state | cancelled_prompt_id: id, background_subagents: MapSet.new()}
 
-    if state.deferred_result,
-      do: Mapper.settle_deferred_result(state),
-      else: {[], [], state}
+    if state.deferred_result do
+      # The prompt's own turn ended with the result it holds, so the turn the
+      # interrupt stops, if any, is one Claude Code started since: its
+      # aborted result must not answer the next prompt, even without an
+      # origin (Mapper.owed_interrupted_result?/2).
+      {messages, writes, state} = Mapper.settle_deferred_result(state)
+      {messages, writes, %{state | interrupted_result_owed?: true}}
+    else
+      {[], [], state}
+    end
   end
 
   defp cancel_pending_prompt(state, _session_id), do: {[], [], state}

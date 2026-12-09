@@ -250,6 +250,42 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
                ClaudeGolden.last_result(transcript)
     end
 
+    test "the_stopped_turn_after_a_held_prompt_does_not_answer_the_next_prompt" do
+      steps =
+        turn() ++
+          [
+            Flows.system("task_started", %{
+              "task_id" => "task-1",
+              "subagent_type" => "explorer",
+              "description" => "Explore"
+            }),
+            Flows.result(%{"stop_reason" => "end_turn", "result" => "held answer"}),
+            Flows.cancel(),
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note,
+             "The interrupt stopped a turn Claude Code started on its own after the held " <>
+               "result; its aborted result has no origin and ends that turn only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.text_delta("Second."),
+            Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "the_stopped_turn_after_a_held_prompt_does_not_answer_the_next_prompt",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => second}
+             ] = prompt_responses(transcript)
+
+      assert second["stopReason"] == "end_turn"
+      assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
+    end
+
     test "cancel_answers_a_held_prompt_from_its_deferred_result" do
       steps =
         turn() ++
