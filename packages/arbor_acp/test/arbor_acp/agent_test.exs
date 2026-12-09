@@ -455,6 +455,29 @@ defmodule Arbor.ACP.AgentTest do
       send(runner, :release_cancel)
     end
 
+    test "answering a prompt with a null id keeps other requests' callbacks" do
+      {_agent, transport} = start_raw_agent(LateCancelAgent)
+
+      initialize_raw(transport, 1)
+      assert %{"id" => 1, "result" => %{}} = receive_raw(transport)
+      send_raw_request(transport, 2, "session/new", %{"cwd" => "/tmp", "mcpServers" => []})
+      assert %{"id" => 2, "result" => %{"sessionId" => session_id}} = receive_raw(transport)
+
+      prompt = %{"sessionId" => session_id, "prompt" => [%{"type" => "text", "text" => "wait"}]}
+      send_raw_request(transport, nil, "session/prompt", prompt)
+      assert_receive {:prompt_waiting, runner, nil}
+
+      # Waits behind the prompt in the handler; its callback is out meanwhile.
+      send_raw_request(transport, 3, "session/new", %{"cwd" => "/tmp", "mcpServers" => []})
+      # The agent answers an unknown extension request itself, after message 3.
+      send_raw_request(transport, 4, "_arbor_test/sync", %{})
+      assert %{"id" => 4, "error" => _} = receive_raw(transport)
+      send(runner, {:release, {:reply, "end_turn"}})
+
+      assert %{"id" => nil, "result" => %{"stopReason" => "end_turn"}} = receive_raw(transport)
+      assert %{"id" => 3, "result" => %{"sessionId" => _}} = receive_raw(transport)
+    end
+
     test "still answers a prompt that times out without a cancel with an error" do
       ctx = start_late_cancel(pending_request_timeout: 200)
 

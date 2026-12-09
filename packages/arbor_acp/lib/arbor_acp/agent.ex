@@ -1558,9 +1558,7 @@ defmodule Arbor.ACP.Agent do
         cancel_timer(Map.get(prompt, :timer_ref))
 
         {callbacks, keep} =
-          Enum.split_with(state.pending_callbacks, fn {_ref, callback} ->
-            Map.get(callback, :prompt_id) == prompt_id
-          end)
+          Enum.split_with(state.pending_callbacks, &prompt_callback?(&1, prompt_id))
 
         Enum.each(callbacks, fn {_ref, callback} ->
           cancel_timer(Map.get(callback, :timer_ref))
@@ -1574,6 +1572,11 @@ defmodule Arbor.ACP.Agent do
         }
     end
   end
+
+  # A callback of the prompt `prompt_id` (`handle_prompt`, `handle_cancel`).
+  # Other callbacks carry no `:prompt_id`; a prompt's JSON-RPC id may be null.
+  defp prompt_callback?({_ref, callback}, prompt_id),
+    do: Map.fetch(callback, :prompt_id) == {:ok, prompt_id}
 
   defp start_mcp_session(kind, capability, callback, id, state, mcp_kind, params, fun) do
     if Capabilities.supported?(state.agent_capabilities, capability) and
@@ -2217,9 +2220,7 @@ defmodule Arbor.ACP.Agent do
 
       %{request_id: id} = prompt ->
         {callbacks, keep} =
-          Enum.split_with(state.pending_callbacks, fn {_ref, callback} ->
-            Map.get(callback, :prompt_id) == prompt_id
-          end)
+          Enum.split_with(state.pending_callbacks, &prompt_callback?(&1, prompt_id))
 
         Enum.each(callbacks, fn {_ref, callback} ->
           cancel_timer(Map.get(callback, :timer_ref))
