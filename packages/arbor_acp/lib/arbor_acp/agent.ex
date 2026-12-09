@@ -1484,7 +1484,7 @@ defmodule Arbor.ACP.Agent do
     do: finish_cancel(prompt_id, result, state)
 
   defp handle_cancel_result(prompt_id, {:error, _reason}, state),
-    do: finish_cancel(prompt_id, "cancelled", state)
+    do: finish_cancelled_prompt(prompt_id, state)
 
   defp handle_generic_result(id, {:reply, result}, state) do
     send_without_reply(Protocol.encode_response(result || %{}, id), state)
@@ -1546,6 +1546,9 @@ defmodule Arbor.ACP.Agent do
     end
   end
 
+  # Also drops the prompt's handler callbacks still out (`handle_prompt`,
+  # `handle_cancel`): their results are ignored once the prompt is answered,
+  # and a later `$/cancel_request` for its id must not answer it again.
   defp cleanup_prompt(state, prompt_id) do
     case Map.pop(state.pending_prompts, prompt_id) do
       {nil, _pending} ->
@@ -1554,9 +1557,19 @@ defmodule Arbor.ACP.Agent do
       {%{session_id: session_id} = prompt, pending} ->
         cancel_timer(Map.get(prompt, :timer_ref))
 
+        {callbacks, keep} =
+          Enum.split_with(state.pending_callbacks, fn {_ref, callback} ->
+            Map.get(callback, :prompt_id) == prompt_id
+          end)
+
+        Enum.each(callbacks, fn {_ref, callback} ->
+          cancel_timer(Map.get(callback, :timer_ref))
+        end)
+
         %{
           state
           | pending_prompts: pending,
+            pending_callbacks: Map.new(keep),
             active_prompts: Map.delete(state.active_prompts, session_id)
         }
     end
@@ -2161,6 +2174,11 @@ defmodule Arbor.ACP.Agent do
         %{kind: :prompt, prompt_id: prompt_id} ->
           handle_prompt_result(prompt_id, {:error, reason}, acc)
 
+        # The prompt the client cancelled: it is answered `cancelled`, not
+        # with the handler's failure, unless it was answered already.
+        %{kind: :cancel, prompt_id: prompt_id} ->
+          finish_cancelled_prompt(prompt_id, acc)
+
         %{request_id: id} = callback ->
           acc
           |> abort_mcp(callback)
@@ -2183,7 +2201,7 @@ defmodule Arbor.ACP.Agent do
   end
 
   defp expire_callback(%{kind: :cancel, prompt_id: prompt_id}, state) do
-    finish_cancel(prompt_id, "cancelled", state)
+    finish_cancelled_prompt(prompt_id, state)
   end
 
   defp expire_callback(%{request_id: id} = callback, state) do

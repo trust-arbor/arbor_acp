@@ -111,7 +111,8 @@ defmodule Arbor.ACP.Agent.Handler do
   handler finishes it, and the runtime then answers it with the `"cancelled"`
   stop reason, as ACP v1 requires: a different stop reason is replaced (other
   fields of a response map are kept), and a prompt whose turn fails or times
-  out after the cancel gets `"cancelled"` instead of an error.
+  out after the cancel, or whose handler process exits during this callback,
+  gets `"cancelled"` instead of an error.
   """
   @callback handle_cancel(session_id :: String.t(), context(), state()) :: callback_result()
 

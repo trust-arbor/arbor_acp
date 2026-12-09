@@ -93,17 +93,40 @@ defmodule Arbor.ACP.AgentTest do
     @impl true
     def handle_prompt(_session_id, _prompt, ctx, state) do
       send(state.test_pid, {:prompt_waiting, self(), ctx.prompt_id})
+      await_release(state)
+    end
 
+    # A test that sends `:hold_cancel` before the release keeps the cancel,
+    # which runs next in the same process, going until `:release_cancel`.
+    defp await_release(state) do
       receive do
-        {:release, :noreply} -> {:noreply, state}
-        {:release, {:reply, result}} -> {:reply, result, state}
-        {:release, {:error, reason}} -> {:error, reason, state}
+        :hold_cancel ->
+          Process.put(:hold_cancel, true)
+          await_release(state)
+
+        {:release, :noreply} ->
+          {:noreply, state}
+
+        {:release, {:reply, result}} ->
+          {:reply, result, state}
+
+        {:release, {:error, reason}} ->
+          {:error, reason, state}
       end
     end
 
     @impl true
     def handle_cancel(session_id, ctx, state) do
       send(state.test_pid, {:cancel_seen, session_id, ctx.prompt_id})
+
+      if Process.delete(:hold_cancel) do
+        send(state.test_pid, {:cancel_holding, self()})
+
+        receive do
+          :release_cancel -> :ok
+        end
+      end
+
       {:noreply, state}
     end
   end
@@ -398,6 +421,38 @@ defmodule Arbor.ACP.AgentTest do
       cancel_then_release(ctx, :noreply)
 
       assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(ctx.prompt)
+    end
+
+    test "answers a cancelled prompt with cancelled when the handler dies during the cancel" do
+      ctx = start_late_cancel()
+      send(ctx.runner, :hold_cancel)
+
+      cancel_then_release(ctx, :noreply)
+      assert_receive {:cancel_holding, runner}
+      Process.exit(runner, :kill)
+
+      assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(ctx.prompt)
+
+      state = :sys.get_state(ctx.agent)
+      assert state.pending_prompts == %{}
+      assert state.active_prompts == %{}
+      assert state.pending_callbacks == %{}
+    end
+
+    test "drops the cancel callback of a prompt finished while the cancel runs" do
+      ctx = start_late_cancel()
+      send(ctx.runner, :hold_cancel)
+
+      cancel_then_release(ctx, :noreply)
+      assert_receive {:cancel_holding, runner}
+
+      assert :ok = Agent.finish_prompt(ctx.agent, ctx.prompt_id, "end_turn")
+      assert {:ok, %{"stopReason" => "cancelled"}} = Task.await(ctx.prompt)
+
+      # A later `$/cancel_request` or handler exit has no callback left to
+      # answer the prompt's id with an error.
+      assert :sys.get_state(ctx.agent).pending_callbacks == %{}
+      send(runner, :release_cancel)
     end
 
     test "still answers a prompt that times out without a cancel with an error" do
