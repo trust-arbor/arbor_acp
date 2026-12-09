@@ -14,7 +14,9 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
   session, or an unknown id), `{:prompt, kind}` (a text prompt, a slash
   command answered by Pi, a slash command Pi runs as a turn, one Pi handles
   without a model run, as an extension command does, or one the adapter
-  answers itself), `{:set_model, id}`, `:cancel` (`session/cancel`),
+  answers itself), `{:set_model, id}`, `{:foreign, kind, n}` (a prompt or
+  `set_model` naming a session the adapter is not on: a known session a
+  later setup replaced, or one never opened), `:cancel` (`session/cancel`),
   `{:cancel_request, n}` (`$/cancel_request` for the `n`th unanswered
   request), `{:close, target}` and `{:delete, target}` (the current session
   or another one).
@@ -55,6 +57,9 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
     * a prompt's `end_turn` comes only from its own Pi turn settling, carries
       its own session id, and its text and streamed chunks hold only that
       turn's deltas;
+    * every prompt line Pi receives belongs to a prompt for the session Pi
+      is on, and a request naming a session the adapter is not on is
+      answered with an error;
     * no `session/update` names a session other than the client's current
       one (or a session a pending load replays);
     * a successful setup names the session Pi is on, and an idle adapter
@@ -189,6 +194,7 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
           ])}
        )},
       {2, tuple({constant(:set_model), member_of(["fake/m1", "fake/m2"])})},
+      {1, tuple({constant(:foreign), member_of([:prompt, :set_model]), integer(0..4)})},
       {2, constant(:cancel)},
       {2, tuple({constant(:cancel_request), integer(0..6)})},
       {1, tuple({constant(:close), member_of([:current, :other])})},
@@ -384,6 +390,34 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
       %{"sessionId" => world.current, "modelId" => model},
       %{kind: :other}
     )
+  end
+
+  # A request naming a session the adapter is not on: one a later setup
+  # replaced, a seeded one never opened, or one that does not exist.
+  defp exec({:foreign, kind, n}, world) do
+    adapter_session = bridge_state(world).adapter_state.session_id
+    candidates = (world.known ++ ["elsewhere"]) -- [world.current, adapter_session]
+    target = Enum.at(candidates, rem(n, length(candidates)))
+
+    case kind do
+      :prompt ->
+        text = "prompt ##{world.next_id}"
+
+        request(
+          world,
+          "session/prompt",
+          %{"sessionId" => target, "prompt" => [%{"type" => "text", "text" => text}]},
+          %{kind: :prompt, turn?: true, session: target, foreign?: true}
+        )
+
+      :set_model ->
+        request(
+          world,
+          "session/set_model",
+          %{"sessionId" => target, "modelId" => "fake/m2"},
+          %{kind: :other, foreign?: true}
+        )
+    end
   end
 
   defp exec(:cancel, %{current: nil} = world), do: world
@@ -789,6 +823,7 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
         if world.pi.turn, do: put_in(world.pi.turn.aborted?, true), else: world
 
       %{"id" => _id, "type" => "prompt"} = request ->
+        check_prompt_session(world, request)
         # Pi rejects a prompt that arrives while a turn runs.
         request = if world.pi.turn, do: Map.put(request, :rejected?, true), else: request
         update_in(world.pi.pending, &(&1 ++ [request]))
@@ -798,6 +833,20 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
 
       _notification ->
         world
+    end
+  end
+
+  # A prompt line reaches Pi only for the session Pi is on.
+  defp check_prompt_session(world, request) do
+    prompt = world.requests[prompt_tag(request["message"])]
+
+    if prompt && prompt[:session] && world.pi.session do
+      assert prompt.session == world.pi.session.id,
+             violation(
+               world,
+               "Pi on session #{inspect(world.pi.session.id)} received a prompt for " <>
+                 "#{inspect(prompt.session)}: #{inspect(request)}"
+             )
     end
   end
 
@@ -986,6 +1035,17 @@ defmodule Arbor.ACP.Test.PiBridgeModel do
 
     known = if session in world.known, do: world.known, else: world.known ++ [session]
     %{world | current: session, known: known}
+  end
+
+  defp observe_answer(world, id, %{foreign?: true} = request, message) do
+    assert Map.has_key?(message, "error"),
+           violation(
+             world,
+             "request #{id} (#{request.method}) for session #{inspect(request.params["sessionId"])}, " <>
+               "which the adapter is not on, succeeded: #{inspect(message)}"
+           )
+
+    world
   end
 
   defp observe_answer(world, id, %{kind: :prompt} = request, %{"result" => result}) do

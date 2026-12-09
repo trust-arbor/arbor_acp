@@ -293,7 +293,10 @@
         "params" => %{"modeId" => "high", "sessionId" => "pi-session"}
       }
     },
-    result: %{error: ":no_active_pi_session", tag: :error}
+    result: %{
+      error: "Session \"pi-session\" is not loaded; send session/load or session/resume first",
+      tag: :error
+    }
   },
   %Arbor.ACP.Test.PiGolden.Entry{
     step: %{
@@ -308,7 +311,10 @@
         }
       }
     },
-    result: %{error: ":no_active_pi_session", tag: :error}
+    result: %{
+      error: "Session \"pi-session\" is not loaded; send session/load or session/resume first",
+      tag: :error
+    }
   },
   %Arbor.ACP.Test.PiGolden.Entry{
     step: %{

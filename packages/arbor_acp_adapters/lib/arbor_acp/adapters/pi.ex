@@ -282,11 +282,16 @@ defmodule Arbor.ACP.Adapters.Pi do
         state
       ) do
     with :ok <- check_synced(state),
-         :ok <- check_no_session_change(state) do
+         :ok <- check_no_session_change(state),
+         :ok <- check_current_session(params, state) do
       {message, images} = Prompt.to_pi_message(params["prompt"])
       translate_prompt_message(message, images, acp_id, params, state)
     else
-      {:error, reason} -> {:error, reason, state}
+      {:error, {:invalid_params, reason}} ->
+        {:messages, [Envelope.error(acp_id, -32_602, reason)], state}
+
+      {:error, reason} ->
+        {:error, reason, state}
     end
   end
 
@@ -345,25 +350,33 @@ defmodule Arbor.ACP.Adapters.Pi do
     mode = params["modeId"]
 
     with :ok <- check_synced(state),
+         :ok <- check_current_session(params, state),
          {:ok, messages, data, state} <-
            Config.set_thinking_plan(mode, params["sessionId"], state) do
       deliver_messages_and_ack(messages, data, override_refresh_level(state))
     else
+      {:error, {:invalid_params, reason}} -> {:error, reason, state}
       {:error, reason} -> {:error, reason, state}
       :error -> {:error, "Unknown modeId: #{inspect(mode)}", state}
     end
   end
 
   def translate_outbound(%{"method" => "session/set_model", "params" => params} = message, state) do
-    translate_set_model(params["modelId"], params["sessionId"], message["id"], state)
+    case check_current_session(params, state) do
+      :ok -> translate_set_model(params["modelId"], params["sessionId"], message["id"], state)
+      {:error, {:invalid_params, reason}} -> {:error, reason, state}
+    end
   end
 
   def translate_outbound(
         %{"method" => "session/set_config_option", "params" => params} = message,
         state
       ) do
-    case check_synced(state) do
-      :ok -> translate_config_option(params["configId"], params["value"], message["id"], state)
+    with :ok <- check_synced(state),
+         :ok <- check_current_session(params, state) do
+      translate_config_option(params["configId"], params["value"], message["id"], state)
+    else
+      {:error, {:invalid_params, reason}} -> {:error, reason, state}
       {:error, reason} -> {:error, reason, state}
     end
   end
@@ -1505,6 +1518,27 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp check_synced(_state), do: :ok
 
+  # The adapter serves one session at a time, the one its Pi process is on. A
+  # request naming another session (one a later session/new or session/load
+  # replaced, a closed one, or one never loaded here) fails before anything
+  # reaches Pi, so it cannot run in, or change, the current session's Pi
+  # process. A request without a sessionId uses the current session.
+  defp check_current_session(params, state) do
+    case params["sessionId"] do
+      nil ->
+        :ok
+
+      session_id ->
+        if session_id == state.session_id,
+          do: :ok,
+          else:
+            {:error,
+             {:invalid_params,
+              "Session #{inspect(session_id)} is not loaded; " <>
+                "send session/load or session/resume first"}}
+    end
+  end
+
   defp run_session_setup({:new, acp_id, cwd}, state) do
     previous = previous_session(state)
 
@@ -1747,11 +1781,7 @@ defmodule Arbor.ACP.Adapters.Pi do
   end
 
   defp translate_slash_command({:ok, name, args}, acp_id, params, state) do
-    context = %{
-      acp_id: acp_id,
-      params: params,
-      session_id: params["sessionId"] || state.session_id
-    }
+    context = %{acp_id: acp_id, params: params, session_id: state.session_id}
 
     route_slash_command(name, args, context, state)
   end

@@ -88,7 +88,13 @@ defmodule Arbor.ACP.Adapters.Pi.BridgeModelPropertyTest do
        {:reply, 1, :ok},
        {:reply, 1, :ok},
        {:prompt, :text}
-     ]}
+     ]},
+    {[:managed, :unmanaged], "a prompt for a session never loaded here ran in the current Pi",
+     [:open, {:foreign, :prompt, 0}, :reply_all]},
+    {[:managed, :unmanaged], "a prompt for a session a later session/new replaced ran in its Pi",
+     [:open, :open, {:foreign, :prompt, 2}, :reply_all]},
+    {[:managed, :unmanaged], "a model switch for another session changed the current one",
+     [:open, {:foreign, :set_model, 0}, :reply_all]}
   ]
 
   describe "regressions" do

@@ -26,22 +26,15 @@
     result: %{
       messages: [
         %{
-          "jsonrpc" => "2.0",
-          "method" => "session/update",
-          "params" => %{
-            "sessionId" => "requested",
-            "update" => %{
-              "content" => %{
-                "text" => "Use the ACP model selector to change models.",
-                "type" => "text"
-              },
-              "sessionUpdate" => "agent_message_chunk"
-            }
-          }
+          "error" => %{
+            "code" => -32602,
+            "message" => "Session \"requested\" is not loaded; send session/load or session/resume first"
+          },
+          "id" => 1,
+          "jsonrpc" => "2.0"
         }
       ],
-      reply: %{"stopReason" => "end_turn"},
-      tag: :messages_and_reply
+      tag: :messages
     }
   },
   %Arbor.ACP.Test.PiGolden.Entry{

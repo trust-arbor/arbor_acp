@@ -19,6 +19,9 @@ defmodule Arbor.ACP.Adapters.Pi.SlashCommandsGoldenTest do
       next to the executable);
     * argument parsing (quotes, repeated whitespace, tabs) and the texts
       that are *not* slash commands (`/ x`, `/1abc`, a prompt with images);
+    * a slash command naming a session other than the current one failing
+      with `-32602` before it is routed, and one without a `sessionId`
+      using the current (or, before any session, the `default`) session;
     * file commands from the agent `prompts/` and project `.pi/prompts/`
       directories: `$1`/`$2`/`$@` substitution, missing arguments, nested
       directories and frontmatter in the advertised description, and an
@@ -139,10 +142,13 @@ defmodule Arbor.ACP.Adapters.Pi.SlashCommandsGoldenTest do
             Flows.prompt(2, "/export"),
             {:respond, "export_html",
              %{"path" => "<sandbox>/project/pi-session-pi-session.html"}},
-            Flows.prompt(3, "/export", %{"sessionId" => "team/alpha beta"}),
-            {:respond, "export_html", %{}},
-            Flows.prompt(4, "/export", %{"sessionId" => nil}),
+            Flows.prompt(3, "/export", %{"sessionId" => nil}),
             {:respond, "export_html", %{"path" => ""}}
+          ] ++
+          Flows.open_session(4, state: %{"sessionId" => "team/alpha beta"}) ++
+          [
+            Flows.prompt(5, "/export", %{"sessionId" => "team/alpha beta"}),
+            {:respond, "export_html", %{}}
           ]
 
       transcript =
@@ -154,8 +160,8 @@ defmodule Arbor.ACP.Adapters.Pi.SlashCommandsGoldenTest do
 
       assert [
                %{"outputPath" => "<sandbox>/project/pi-session-pi-session.html"},
-               %{"outputPath" => "<sandbox>/project/pi-session-team_alpha_beta.html"},
-               %{"outputPath" => "<sandbox>/project/pi-session-pi-session.html"}
+               %{"outputPath" => "<sandbox>/project/pi-session-pi-session.html"},
+               %{"outputPath" => "<sandbox>/project/pi-session-team_alpha_beta.html"}
              ] = transcript |> PiGolden.writes() |> Enum.filter(&(&1["type"] == "export_html"))
 
       assert %{
@@ -611,7 +617,7 @@ defmodule Arbor.ACP.Adapters.Pi.SlashCommandsGoldenTest do
                transcript |> prompt_writes() |> Enum.map(& &1["message"])
     end
 
-    test "slash_notices_before_a_session_use_the_request_or_default_session" do
+    test "slash_commands_before_a_session_refuse_a_named_session_and_use_the_default" do
       steps = [
         Flows.prompt(1, "/model", %{"sessionId" => "requested"}),
         Flows.prompt(2, "/thinking", %{"sessionId" => nil}),
@@ -622,12 +628,28 @@ defmodule Arbor.ACP.Adapters.Pi.SlashCommandsGoldenTest do
       transcript =
         PiGolden.assert_golden(
           @area,
-          "slash_notices_before_a_session_use_the_request_or_default_session",
+          "slash_commands_before_a_session_refuse_a_named_session_and_use_the_default",
           steps
         )
 
-      assert ["requested", "default", "default"] =
-               transcript |> PiGolden.messages() |> Enum.map(& &1["params"]["sessionId"])
+      assert %{
+               messages: [
+                 %{
+                   "id" => 1,
+                   "error" => %{
+                     "code" => -32_602,
+                     "message" =>
+                       ~s(Session "requested" is not loaded; send session/load or session/resume first)
+                   }
+                 }
+               ]
+             } = Enum.at(transcript, 1).result
+
+      assert ["default", "default"] =
+               transcript
+               |> Enum.drop(2)
+               |> PiGolden.messages()
+               |> Enum.map(& &1["params"]["sessionId"])
 
       assert %{
                writes: [

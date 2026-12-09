@@ -177,6 +177,8 @@ defmodule Arbor.ACP.Adapters.Pi.RPCTest do
     end
 
     test "session/prompt emits a compact prompt envelope correlated as msg-N", %{state: state} do
+      state = %{state | session_id: "s1"}
+
       msg = %{
         "method" => "session/prompt",
         "id" => "acp-prompt",
@@ -206,6 +208,8 @@ defmodule Arbor.ACP.Adapters.Pi.RPCTest do
     end
 
     test "session/prompt increments msg-N ids and omits empty optional fields", %{state: state} do
+      state = %{state | session_id: "s1"}
+
       first = %{
         "method" => "session/prompt",
         "id" => "acp-1",
@@ -322,6 +326,8 @@ defmodule Arbor.ACP.Adapters.Pi.RPCTest do
     end
 
     test "prompt response errors classify against the pending msg id", %{state: state} do
+      state = %{state | session_id: "s1"}
+
       msg = %{
         "method" => "session/prompt",
         "id" => "acp-prompt",

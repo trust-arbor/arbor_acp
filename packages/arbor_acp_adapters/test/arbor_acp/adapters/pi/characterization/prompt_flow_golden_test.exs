@@ -36,8 +36,9 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
       `:no_active_pi_session` until a new session respawns the process,
       and a buffered partial frame at exit being dropped;
     * `session/close` and `shutdown` discarding the active prompt and queue
-      silently while the `msg-N` counter keeps counting, and unrelated
-      adapter messages being skipped;
+      silently while the `msg-N` counter keeps counting, a later prompt for
+      the closed session failing with `-32602` until a new session opens,
+      and unrelated adapter messages being skipped;
     * a prompt Pi answers with `disposition: "handled"` and no `agent_start`
       (an extension command) settling at that reply with `end_turn`, or
       `cancelled` after a `session/cancel`, and starting the next queued
@@ -960,8 +961,13 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
             Flows.prompt(3, "queued"),
             close_session(4),
             Flows.agent_settled(),
+            {:note, "Pi still runs the closed session, but a prompt for it is refused"},
+            Flows.prompt(5, "stale")
+          ] ++
+          Flows.open_session(6) ++
+          [
             {:note, "The prompt counter is not reset by close"},
-            Flows.prompt(5, "fresh"),
+            Flows.prompt(7, "fresh"),
             Flows.agent_settled()
           ]
 
@@ -972,8 +978,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
                %{"id" => 1},
                %{"id" => 2, "result" => %{"stopReason" => "cancelled"}},
                %{"id" => 3, "result" => %{"stopReason" => "cancelled"}},
-               %{"id" => 5}
+               %{"id" => 5, "error" => %{"code" => -32_602}},
+               %{"id" => 6},
+               %{"id" => 7, "result" => %{"stopReason" => "end_turn"}}
              ] = responses(transcript)
+
+      refute Enum.any?(PiGolden.writes(transcript), &(&1["message"] == "stale"))
 
       assert %{"id" => "msg-2", "message" => "fresh"} =
                transcript |> PiGolden.writes() |> List.last()

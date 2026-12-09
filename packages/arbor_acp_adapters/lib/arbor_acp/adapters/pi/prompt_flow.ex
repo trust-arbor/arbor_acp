@@ -37,7 +37,7 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
     queued = %{acp_id: acp_id, message: message, images: images, params: params}
     queue = PromptQueue.enqueue(state.prompt_queue, queued)
 
-    session_id = params["sessionId"] || state.session_id
+    session_id = state.session_id
     queue_depth = PromptQueue.len(queue)
 
     notice =
@@ -71,10 +71,11 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
       error: nil
     }
 
+    # The prompt runs in the adapter's current session: the caller has
+    # already refused a request that names another one.
     state = %{
       state
-      | session_id: params["sessionId"] || state.session_id,
-        pending_prompt: prompt,
+      | pending_prompt: prompt,
         text_acc: [],
         last_usage: %{},
         msg_counter: next_counter

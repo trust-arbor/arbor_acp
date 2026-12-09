@@ -11,7 +11,12 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
 
     * `session/set_mode` for every thinking level: the `current_mode_update`
       and `config_option_update` notifications, the `set_thinking_level`
-      write, the `Unknown modeId` error, and the session id fallback;
+      write, the `Unknown modeId` error, and the session id fallback for a
+      request without a `sessionId`;
+    * `session/set_mode`, `session/set_model` and `session/set_config_option`
+      naming a session other than the adapter's current one (a replaced,
+      closed or never-loaded session) failing with "Session <id> is not
+      loaded" before anything is written to Pi;
     * `session/set_model` with a full `provider/model` id (including a
       model id that itself contains a slash), a bare id resolved against
       the advertised catalog (exact or suffix match), unknown, missing and
@@ -27,8 +32,9 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
       how a mode change and a model change compose;
     * managed mode replying synchronously: `set_config_option` answers with
       `configOptions` whose model selector omits the `options` catalog,
-      `set_mode` and boolean options reply `{}`, and every update fails
-      with `:no_active_pi_session` before a session exists.
+      `set_mode` and boolean options reply `{}`, and every update without a
+      `sessionId` fails with `:no_active_pi_session` before a session
+      exists.
 
   The `/model` and `/thinking` slash notices are characterized by the
   slash_commands area, and `steering_mode` / `follow_up_mode` also by the
@@ -130,7 +136,7 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
              ] = transcript |> Enum.take(-4) |> Enum.map(&Map.take(&1.result, [:error]))
     end
 
-    test "set_mode_before_a_session_uses_the_request_session_id" do
+    test "set_mode_before_a_session_refuses_a_named_session" do
       steps = [
         Flows.set_mode(1, "high", %{"sessionId" => "requested"}),
         Flows.set_mode(2, "low", %{"sessionId" => nil})
@@ -139,11 +145,19 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
       transcript =
         PiGolden.assert_golden(
           @area,
-          "set_mode_before_a_session_uses_the_request_session_id",
+          "set_mode_before_a_session_refuses_a_named_session",
           steps
         )
 
-      assert ["requested", "requested", "default", "default"] =
+      assert %{
+               tag: :error,
+               error:
+                 ~s(Session "requested" is not loaded; send session/load or session/resume first)
+             } = Enum.at(transcript, 1).result
+
+      refute Map.has_key?(Enum.at(transcript, 1).result, :writes)
+
+      assert ["default", "default"] =
                transcript |> PiGolden.messages() |> Enum.map(& &1["params"]["sessionId"])
 
       refute transcript |> updates() |> Enum.any?(&option(&1, "model"))
@@ -253,9 +267,9 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
 
     test "set_model_without_a_catalog_omits_the_model_selector" do
       steps = [
-        Flows.set_model(1, "gpt-5.1"),
-        Flows.set_model(2, "openai/gpt-5.1"),
-        Flows.set_mode(3, "high")
+        Flows.set_model(1, "gpt-5.1", %{"sessionId" => nil}),
+        Flows.set_model(2, "openai/gpt-5.1", %{"sessionId" => nil}),
+        Flows.set_mode(3, "high", %{"sessionId" => nil})
       ]
 
       transcript =
@@ -469,8 +483,8 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
         {:respond, "get_available_thinking_levels",
          %{"levels" => ["off", "minimal", "low", "medium", "high", "xhigh"]}},
         {:respond, "get_commands", %{"commands" => []}},
-        Flows.set_config(2, "thought_level", "high", %{"sessionId" => "ignored-by-config-options"}),
-        Flows.set_config(3, "auto_retry", false, %{"sessionId" => "ignored"})
+        Flows.set_config(2, "thought_level", "high", %{"sessionId" => "mapped"}),
+        Flows.set_config(3, "auto_retry", false, %{"sessionId" => "mapped"})
       ]
 
       transcript =
@@ -548,12 +562,12 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
     test "managed_updates_without_a_process_fail" do
       steps = [
         {:init, managed: true},
-        Flows.set_mode(1, "high"),
-        Flows.set_model(2, "openai/gpt-5.1"),
-        Flows.set_config(3, "auto_retry", true),
-        Flows.set_config(4, "thought_level", "low"),
-        Flows.set_config(5, "steering_mode", "all"),
-        Flows.set_config(6, "model", "nope")
+        Flows.set_mode(1, "high", %{"sessionId" => nil}),
+        Flows.set_model(2, "openai/gpt-5.1", %{"sessionId" => nil}),
+        Flows.set_config(3, "auto_retry", true, %{"sessionId" => nil}),
+        Flows.set_config(4, "thought_level", "low", %{"sessionId" => nil}),
+        Flows.set_config(5, "steering_mode", "all", %{"sessionId" => nil}),
+        Flows.set_config(6, "model", "nope", %{"sessionId" => nil})
       ]
 
       transcript = PiGolden.assert_golden(@area, "managed_updates_without_a_process_fail", steps)
@@ -588,10 +602,13 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
           steps
         )
 
+      not_loaded =
+        ~s(Session "pi-session" is not loaded; send session/load or session/resume first)
+
       assert [
                %{tag: :reply, port: :closed},
-               %{tag: :error, error: ":no_active_pi_session"},
-               %{tag: :error, error: ":no_active_pi_session"}
+               %{tag: :error, error: ^not_loaded},
+               %{tag: :error, error: ^not_loaded}
              ] =
                transcript
                |> Enum.slice(7..9)
@@ -603,38 +620,37 @@ defmodule Arbor.ACP.Adapters.Pi.ConfigGoldenTest do
   end
 
   describe "session id targeting" do
-    test "set_mode_and_set_model_target_the_request_session_id" do
+    test "settings_for_another_session_are_refused" do
       steps =
         Flows.open_session(1) ++
           [
             Flows.set_mode(2, "high", %{"sessionId" => "other-session"}),
             Flows.set_model(3, "openai/gpt-5.1", %{"sessionId" => "other-session"}),
-            Flows.set_mode(4, "low", %{"sessionId" => nil}),
-            {:note, "Config options always use the adapter's own session id"},
-            Flows.set_config(5, "thought_level", "off", %{"sessionId" => "other-session"})
+            Flows.set_config(4, "thought_level", "off", %{"sessionId" => "other-session"}),
+            Flows.set_config(5, "auto_retry", false, %{"sessionId" => "other-session"}),
+            {:note, "A request without a sessionId uses the current session"},
+            Flows.set_mode(6, "low", %{"sessionId" => nil}),
+            Flows.set_config(7, "thought_level", "high")
           ]
 
       transcript =
-        PiGolden.assert_golden(
-          @area,
-          "set_mode_and_set_model_target_the_request_session_id",
-          steps
-        )
+        PiGolden.assert_golden(@area, "settings_for_another_session_are_refused", steps)
 
-      assert [
-               "other-session",
-               "other-session",
-               "other-session",
-               "pi-session",
-               "pi-session",
-               "pi-session",
-               "pi-session"
-             ] =
+      not_loaded =
+        ~s(Session "other-session" is not loaded; send session/load or session/resume first)
+
+      refused = Enum.slice(transcript, 7..10)
+
+      assert Enum.all?(refused, &(&1.result == %{tag: :error, error: not_loaded}))
+
+      assert ["pi-session", "pi-session", "pi-session", "pi-session"] =
                transcript
-               |> PiGolden.messages()
+               |> Enum.drop(11)
+               |> Enum.flat_map(&Map.get(&1.result, :messages, []))
                |> Enum.map(& &1["params"]["sessionId"])
-               |> Enum.reject(&is_nil/1)
-               |> Enum.drop(1)
+
+      assert [%{"type" => "set_thinking_level", "level" => "low"}, %{"level" => "high"}] =
+               transcript |> Enum.drop(7) |> PiGolden.writes()
     end
   end
 end

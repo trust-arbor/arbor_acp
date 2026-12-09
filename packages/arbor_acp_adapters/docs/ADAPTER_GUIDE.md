@@ -234,6 +234,16 @@ including 403, quota and permission errors, is `-32603`. A prompt Pi refuses
 is classified the same way. A cancelled prompt still answers `cancelled`, and
 the next queued prompt starts after a failed one.
 
+The adapter serves one session at a time, the one its Pi process is on. A
+`session/prompt`, `session/set_mode`, `session/set_model` or
+`session/set_config_option` that names any other session (one a later
+`session/new`, `session/load` or `session/resume` replaced, a closed one, or
+one never loaded) fails with "Session <id> is not loaded" before anything is
+written to Pi; load or resume that session first. The prompt answers `-32602`
+(invalid params), as does `session/set_config_option`; the bridge answers
+`session/set_mode` and `session/set_model` adapter errors with `-32603`. A
+request without a `sessionId` uses the current session.
+
 Thinking levels and models come from session configuration.
 Pi 0.81.0 and newer report the thinking levels the selected model supports; with
 Pi 0.80.x, which lacks that command, the adapter offers the static levels

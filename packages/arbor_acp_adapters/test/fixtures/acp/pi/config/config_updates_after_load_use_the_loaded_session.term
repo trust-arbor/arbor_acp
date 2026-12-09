@@ -300,11 +300,7 @@
       message: %{
         "id" => 2,
         "method" => "session/set_config_option",
-        "params" => %{
-          "configId" => "thought_level",
-          "sessionId" => "ignored-by-config-options",
-          "value" => "high"
-        }
+        "params" => %{"configId" => "thought_level", "sessionId" => "mapped", "value" => "high"}
       }
     },
     result: %{
@@ -424,7 +420,7 @@
       message: %{
         "id" => 3,
         "method" => "session/set_config_option",
-        "params" => %{"configId" => "auto_retry", "sessionId" => "ignored", "value" => false}
+        "params" => %{"configId" => "auto_retry", "sessionId" => "mapped", "value" => false}
       }
     },
     result: %{tag: :ok, writes: [%{"enabled" => false, "type" => "set_auto_retry"}]}

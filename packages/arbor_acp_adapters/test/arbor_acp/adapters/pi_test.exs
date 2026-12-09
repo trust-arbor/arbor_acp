@@ -1885,6 +1885,8 @@ defmodule Arbor.ACP.Adapters.PiTest do
     end
 
     test "session/set_mode routes thinking level and emits current_mode_update", %{state: state} do
+      state = %{state | session_id: "s1"}
+
       msg = %{
         "method" => "session/set_mode",
         "params" => %{"sessionId" => "s1", "modeId" => "high"}
@@ -2135,8 +2137,82 @@ defmodule Arbor.ACP.Adapters.PiTest do
     end
   end
 
+  describe "translate_outbound/2 — requests for a session the adapter is not on" do
+    @not_loaded ~s(Session "A" is not loaded; send session/load or session/resume first)
+
+    test "a prompt for another session is refused without a write and keeps the current session",
+         %{state: state} do
+      state = %{state | session_id: "B"}
+
+      for text <- ["Hello", "/export", "/model"] do
+        msg = %{
+          "method" => "session/prompt",
+          "id" => 31,
+          "params" => %{"sessionId" => "A", "prompt" => [%{"type" => "text", "text" => text}]}
+        }
+
+        assert {:messages, [error], ^state} = Pi.translate_outbound(msg, state)
+        assert error["id"] == 31
+        assert error["error"] == %{"code" => -32_602, "message" => @not_loaded}
+      end
+    end
+
+    test "a prompt for another session is refused while a prompt runs", %{state: state} do
+      state = %{state | session_id: "B"}
+      running = %{"sessionId" => "B", "prompt" => "first"}
+
+      assert {:ok, _data, state} =
+               Pi.translate_outbound(
+                 %{"method" => "session/prompt", "id" => 1, "params" => running},
+                 state
+               )
+
+      msg = %{
+        "method" => "session/prompt",
+        "id" => 2,
+        "params" => %{"sessionId" => "A", "prompt" => "second"}
+      }
+
+      assert {:messages, [%{"id" => 2, "error" => %{"code" => -32_602}}], ^state} =
+               Pi.translate_outbound(msg, state)
+
+      assert PromptQueue.empty?(state.prompt_queue)
+    end
+
+    test "settings for another session are refused and change nothing", %{state: state} do
+      state = %{state | session_id: "B"}
+
+      for {method, params} <- [
+            {"session/set_mode", %{"modeId" => "high"}},
+            {"session/set_model", %{"modelId" => "openai/gpt-5.1"}},
+            {"session/set_config_option", %{"configId" => "auto_retry", "value" => false}}
+          ] do
+        msg = %{"method" => method, "id" => 3, "params" => Map.put(params, "sessionId", "A")}
+        assert {:error, @not_loaded, ^state} = Pi.translate_outbound(msg, state)
+      end
+    end
+
+    test "before any session a named session is refused and an unnamed request is not",
+         %{state: state} do
+      named = %{
+        "method" => "session/prompt",
+        "id" => 4,
+        "params" => %{"sessionId" => "A", "prompt" => "/model"}
+      }
+
+      assert {:messages, [%{"error" => %{"code" => -32_602}}], ^state} =
+               Pi.translate_outbound(named, state)
+
+      unnamed = %{"method" => "session/prompt", "id" => 5, "params" => %{"prompt" => "/model"}}
+      assert {:messages_and_reply, [notice], %{}, _state} = Pi.translate_outbound(unnamed, state)
+      assert notice["params"]["sessionId"] == "default"
+    end
+  end
+
   describe "translate_outbound/2 — prompting and slash commands" do
     test "session/prompt produces Pi RPC prompt with content block normalization", %{state: state} do
+      state = %{state | session_id: "s1"}
+
       msg = %{
         "method" => "session/prompt",
         "id" => 21,
