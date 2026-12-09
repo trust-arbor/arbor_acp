@@ -230,13 +230,19 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlow do
     do: put_turn_error(state, PromptError.from_reason("Compaction was cancelled."))
 
   def compaction_ended(event, state) do
-    failed? =
-      is_binary(event["errorMessage"]) or
-        (Map.has_key?(event, "result") and is_nil(event["result"]))
-
-    if failed?,
+    if compaction_failed?(event),
       do: put_turn_error(state, PromptError.from_reason(event["errorMessage"])),
       else: state
+  end
+
+  @doc """
+  True when a compaction event reports an aborted or failed compaction: as in
+  pi-acp, `aborted: true`, any `errorMessage` string, or a `null` result.
+  """
+  @spec compaction_failed?(map()) :: boolean()
+  def compaction_failed?(event) do
+    event["aborted"] == true or is_binary(event["errorMessage"]) or
+      (Map.has_key?(event, "result") and is_nil(event["result"]))
   end
 
   defp put_turn_error(%{pending_prompt: %{} = prompt} = state, error),

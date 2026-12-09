@@ -7,6 +7,7 @@ defmodule Arbor.ACP.Adapters.Pi.Events do
   # `tool_execution_end/5` needs, and writes to the subprocess.
 
   alias Arbor.ACP.AdapterEvents
+  alias Arbor.ACP.Adapters.Pi.PromptFlow
   alias Arbor.ACP.Adapters.Pi.RPC
   alias Arbor.ACP.Adapters.Pi.Tools
 
@@ -247,7 +248,11 @@ defmodule Arbor.ACP.Adapters.Pi.Events do
   end
 
   defp auto_status_text("auto_compaction_start", _event), do: "Context nearing limit, compacting."
-  defp auto_status_text("auto_compaction_end", _event), do: "Compaction finished, resuming."
+
+  defp auto_status_text("auto_compaction_end", event) do
+    if not PromptFlow.compaction_failed?(event), do: "Compaction finished, resuming."
+  end
+
   defp auto_status_text("auto_retry_start", _event), do: "Retrying after transient failure."
 
   defp auto_status_text("auto_retry_end", %{"success" => true}),
