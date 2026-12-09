@@ -617,7 +617,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # An aborted result that does not name the prompt a cancel's controls carry
   # is the turn that cancel's interrupt stopped, when the prompt waited in
   # Claude Code's queue: the reply that comes after it must not leave that
-  # result owed.
+  # result owed. A result that pays an earlier cancel's debt is that
+  # cancel's stopped turn, not this one's (handle_result/2).
   defp note_stopped_result(%{"terminal_reason" => reason} = result, state)
        when reason in ["aborted_streaming", "aborted_tools"] do
     controls =
@@ -1148,11 +1149,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   defp handle_user(_message, state), do: {[], [], state}
 
   defp handle_result(result, state) do
-    autonomous? = autonomous_result?(result, state) or owed_interrupted_result?(result, state)
+    owed? = owed_interrupted_result?(result, state)
+    autonomous? = autonomous_result?(result, state) or owed?
 
     state =
       %{state | interrupted_result_owed?: false}
-      |> then(&note_stopped_result(result, &1))
+      |> then(&if(owed?, do: &1, else: note_stopped_result(result, &1)))
       |> finalize_block()
       |> Map.put(
         :fast_mode_enabled,
