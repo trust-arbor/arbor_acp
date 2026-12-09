@@ -180,12 +180,13 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # Claude Code withdrew the prompt from its queue or reports it still
     # queued (Mapper.withdraw_reply/5, Mapper.interrupt_receipt/4), or when a
     # prompt that had its result already is cancelled while Claude Code runs
-    # a turn (cancel_pending_prompt/2).
+    # a turn (cancel_pending_prompt/2). Kept while the same Claude process
+    # lives (forget_process_turn/1).
     interrupted_result_owed?: false,
     # True from the first main-conversation output (a stream event, an
     # assistant or user message without `parent_tool_use_id`) after a result
     # until the next result: Claude Code is running a turn, and a result for
-    # it is to come.
+    # it is to come. Kept per Claude process.
     turn_active?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
@@ -1868,6 +1869,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   defp do_open_session_process(session_id, cmd, args, opts, state) do
     case PortRunner.open(cmd, args, opts, __MODULE__) do
       {:ok, handle} ->
+        state = forget_process_turn(state)
         [actor] = Subprocess.linked_processes(handle)
         monitor = Process.monitor(actor)
         request_id = control_id("initialize")
@@ -2446,7 +2448,6 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         pending_prompt_id: nil,
         pending_prompt_uuid: nil,
         cancelled_prompt_id: nil,
-        interrupted_result_owed?: false,
         active_prompt_session_id: nil,
         prompt_queue: PromptQueue.new(),
         text_acc: [],
@@ -2459,6 +2460,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         background_subagents: MapSet.new(),
         deferred_result: nil
     }
+    |> forget_closed_process_turn()
   end
 
   defp clear_deleted_session_fields(state, _session_id), do: state
@@ -2560,7 +2562,6 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           state
           | session_id: nil,
             claude_session_id: nil,
-            interrupted_result_owed?: false,
             text_acc: [],
             thinking_acc: [],
             thinking_blocks: [],
@@ -2571,6 +2572,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
             background_subagents: MapSet.new(),
             deferred_result: nil
         }
+        |> forget_closed_process_turn()
       else
         state
       end
@@ -2701,6 +2703,25 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
        do: {:interrupt, id, state.pending_prompt_uuid, false}
 
   defp interrupt_control(_state), do: :interrupt
+
+  # A new Claude process for a session starts with no turn and answers none
+  # of the old process's controls, so a result owed to an interrupt of the
+  # old one never comes.
+  defp forget_process_turn(state) do
+    controls =
+      Map.reject(state.pending_controls, fn {_id, control} ->
+        match?({:interrupt, _, _, _}, control) or match?({:withdraw, _, _, _}, control)
+      end)
+
+    %{state | interrupted_result_owed?: false, turn_active?: false, pending_controls: controls}
+  end
+
+  # Unmanaged, the Claude process outlives the session that closes: a turn
+  # it still runs ends with a result, which pays the debt of the cancel that
+  # interrupted it whatever session comes next. A managed session's process
+  # closes with it.
+  defp forget_closed_process_turn(%{managed?: true} = state), do: forget_process_turn(state)
+  defp forget_closed_process_turn(state), do: state
 
   defp cancel_active_prompt(%{pending_prompt_id: nil} = state, _session_id), do: {[], state}
 

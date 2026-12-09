@@ -264,6 +264,44 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
     assert {:ok, _} = ClaudeSDK.shutdown(state)
   end
 
+  test "a restarted Claude process owes nothing to the old process's cancel", %{
+    state: state,
+    root: root
+  } do
+    {id, state} = new_session(state, root, "a")
+    old = state.port
+    assert :ok = wait_until(fn -> length(argv_files(root)) == 1 end)
+
+    stale = %{
+      "ex_mcp_cancel_async_message_1" => {:withdraw, "prompt", "uuid", false},
+      "ex_mcp_interrupt_2" => {:interrupt, "prompt", "uuid", false}
+    }
+
+    state = %{
+      state
+      | interrupted_result_owed?: true,
+        turn_active?: true,
+        pending_controls: Map.merge(state.pending_controls, stale)
+    }
+
+    assert {:reply, %{"sessionId" => ^id}, state} =
+             ClaudeStart.translate_outbound(
+               request(2, "session/resume", %{"sessionId" => id, "cwd" => root}),
+               state
+             )
+
+    assert :ok = wait_until(fn -> length(argv_files(root)) == 2 end)
+    refute state.port == old
+
+    for fields <- [state, state.session_processes[id].fields] do
+      refute fields.interrupted_result_owed?
+      refute fields.turn_active?
+      refute Enum.any?(Map.keys(stale), &Map.has_key?(fields.pending_controls, &1))
+    end
+
+    assert {:ok, _} = ClaudeSDK.shutdown(state)
+  end
+
   test "forked fast mode reaches the child's native controls", %{state: state, root: root} do
     parent = "123e4567-e89b-12d3-a456-426614174000"
     {^parent, state} = new_session(state, root, parent)

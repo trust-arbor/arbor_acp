@@ -44,7 +44,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       the turn a later cancel stopped; and a reply or receipt that comes
       after its prompt was answered (by its result, or by a `session/close`
       before a prompt reuses its id) answering no prompt, while the turn the
-      interrupt stopped is still owed;
+      interrupt stopped is still owed; and that debt outliving a
+      `session/close`, since the unmanaged Claude Code still ends the turn;
     * the prompt queue: a second prompt being skipped rather than written,
       draining in order on each `result`, and being cancelled wholesale by
       `session/cancel`, `session/close` and `session/delete`;
@@ -113,6 +114,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
   owing the stopped turn only while the reply's or receipt's prompt is
   still pending fails it and
   `a_receipt_after_its_prompt_closed_still_owes_the_stopped_turn`.
+
+  Mutation check (2026-12-08, Grok r3 Medium 1): in `claude_sdk.ex`,
+  clearing `interrupted_result_owed?` when an unmanaged session closes
+  fails `a_cancel_debt_outlives_an_unmanaged_session_close`. Clearing it
+  when a managed session's process is replaced is pinned by
+  `managed_session_lifecycle_test.exs`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `CLAUDE_GOLDEN=update mix test <this file>[:line]`; that run rewrites
@@ -751,6 +758,40 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
         ClaudeGolden.assert_golden(
           @area,
           "a_receipt_after_its_prompt_closed_still_owes_the_stopped_turn",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => second}
+             ] = prompt_responses(transcript)
+
+      assert second["stopReason"] == "end_turn"
+      assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
+    end
+
+    test "a_cancel_debt_outlives_an_unmanaged_session_close" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
+            {:note,
+             "The session closes before the stopped turn ends; Claude Code still runs " <>
+               "and still ends that turn"},
+            Flows.session_close("acp-close"),
+            Flows.session_new("acp-new-2"),
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note, "The stopped turn has no origin and ends that turn only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.text_delta("Second."),
+            Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_cancel_debt_outlives_an_unmanaged_session_close",
           steps
         )
 
