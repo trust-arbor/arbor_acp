@@ -150,9 +150,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Protocol do
   The message carries a fresh `uuid`, as the SDK's `SDKUserMessage` does.
   Claude Code names it in the `user_message_uuids` (older CLIs:
   `user_message_uuid`) of the result that answers the prompt, and in the
-  `still_queued` / `cancelled` lists of an `interrupt` response, so the
-  adapter can tell its own prompt's result from one of a turn Claude Code
-  started on its own.
+  `still_queued` list of an `interrupt` response, so the adapter can tell
+  its own prompt's result from one of a turn Claude Code started on its
+  own. A cancel withdraws the prompt from Claude Code's queue by it
+  (`cancel_async_message`).
   """
   @spec user_message(String.t() | nil, list() | String.t()) :: {:ok, map()} | {:error, String.t()}
   def user_message(session_id, prompt) do
