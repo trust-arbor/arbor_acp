@@ -761,8 +761,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDKTest do
       decoded = Jason.decode!(line)
 
       assert decoded["type"] == "control_request"
-      assert decoded["request"]["subtype"] == "interrupt"
-      assert decoded["request"]["cancel_queued"] == true
+      assert decoded["request"] == %{"subtype" => "interrupt"}
       assert Map.has_key?(state.pending_controls, decoded["request_id"])
     end
 

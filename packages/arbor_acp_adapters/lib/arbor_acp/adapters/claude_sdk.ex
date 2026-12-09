@@ -173,10 +173,13 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # for a session id it has not been given yet).
     auto_fallback_warned?: false,
     auto_fallback_pending?: false,
-    # True after an interrupt receipt listed the cancelled prompt as dropped
-    # from or still in Claude Code's queue: the turn it stopped was not the
-    # prompt's, and that turn's aborted result is still to come (see
-    # Mapper.interrupt_receipt/5).
+    # True when a `session/cancel` interrupted a turn that was not the
+    # cancelled prompt's, and that turn's aborted result is still to come:
+    # it ends that turn only (Mapper.owed_interrupted_result?/2). Set when
+    # Claude Code withdrew the prompt from its queue or reports it still
+    # queued (Mapper.withdraw_reply/5, Mapper.interrupt_receipt/5), or when a
+    # prompt that had its result already is cancelled
+    # (cancel_pending_prompt/2).
     interrupted_result_owed?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
@@ -1292,6 +1295,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     session_id = params["sessionId"] || state.active_prompt_session_id || state.session_id
     {cancelled_messages, state} = cancel_queued_prompts(state, session_id)
     {settled_messages, writes, state} = cancel_pending_prompt(state, session_id)
+    {withdraw, state} = withdraw_cancelled_prompt(state)
     request_id = control_id("interrupt")
 
     state = %{
@@ -1299,21 +1303,18 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       | pending_controls: Map.put(state.pending_controls, request_id, interrupt_control(state))
     }
 
-    # `cancel_queued` (Claude Code's `interrupt_cancel_queued_v1`, ignored by
-    # older CLIs) also drops what waits in Claude Code's queue, such as the
-    # prompt itself when it waits behind a turn Claude Code started on its
-    # own, and task notifications that would start another such turn: a
-    # cancel stops the session's work, as claude-agent-acp's v2 cancel does.
-    # The interrupt goes first, so a queued prompt that the settle above
-    # started reaches Claude Code after it and is not dropped.
-    data = [
-      ClaudeProtocol.control_request(request_id, %{
-        "subtype" => "interrupt",
-        "cancel_queued" => true
-      })
+    # A plain interrupt, as claude-agent-acp's v1 cancel sends: Claude Code
+    # keeps what waits in its queue, such as the notification of a background
+    # task that ended, and runs it next. Only the cancelled prompt is taken
+    # out of the queue, by the `cancel_async_message` written before the
+    # interrupt so that the interrupt cannot let the queue hand it to a turn
+    # first. A queued prompt that the settle above started goes after both.
+    interrupt =
+      request_id
+      |> ClaudeProtocol.control_request(%{"subtype" => "interrupt"})
       |> ClaudeProtocol.line()
-      | writes
-    ]
+
+    data = withdraw ++ [interrupt | writes]
 
     case settled_messages ++ cancelled_messages do
       [] -> {:ok, data, state}
@@ -2649,10 +2650,42 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
   defp cancel_pending_prompt(state, _session_id), do: {[], [], state}
 
+  # The cancelled prompt, still pending, is taken out of Claude Code's queue
+  # if it waits there (behind a turn Claude Code started on its own). The
+  # reply says whether it was (Mapper.withdraw_reply/5); a CLI without
+  # `cancel_async_message` answers it with an error, and the prompt then
+  # runs after the interrupt and is answered by its own result. Like the
+  # interrupt's, the control records whether the stopped turn's aborted
+  # result has come in before the reply.
+  defp withdraw_cancelled_prompt(
+         %{pending_prompt_id: id, cancelled_prompt_id: id, pending_prompt_uuid: uuid} = state
+       )
+       when not is_nil(id) and is_binary(uuid) do
+    request_id = control_id("cancel_async_message")
+
+    line =
+      request_id
+      |> ClaudeProtocol.control_request(%{
+        "subtype" => "cancel_async_message",
+        "message_uuid" => uuid
+      })
+      |> ClaudeProtocol.line()
+
+    state = %{
+      state
+      | pending_controls:
+          Map.put(state.pending_controls, request_id, {:withdraw, id, uuid, false})
+    }
+
+    {[line], state}
+  end
+
+  defp withdraw_cancelled_prompt(state), do: {[], state}
+
   # The interrupt of a cancel that leaves its prompt pending carries the
-  # prompt, whose uuid the receipt may list as dropped from Claude Code's
-  # queue or still queued (Mapper.interrupt_receipt/5), and whether the
-  # stopped turn's aborted result has come in before the receipt.
+  # prompt, whose uuid the receipt may list as still queued
+  # (Mapper.interrupt_receipt/5), and whether the stopped turn's aborted
+  # result has come in before the receipt.
   defp interrupt_control(%{pending_prompt_id: id, cancelled_prompt_id: id} = state)
        when not is_nil(id),
        do: {:interrupt, id, state.pending_prompt_uuid, false}

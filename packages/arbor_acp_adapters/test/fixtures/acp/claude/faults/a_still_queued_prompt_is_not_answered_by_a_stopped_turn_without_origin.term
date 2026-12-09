@@ -184,12 +184,38 @@
       tag: :ok,
       writes: [
         %{
-          "request" => %{"cancel_queued" => true, "subtype" => "interrupt"},
+          "request" => %{"message_uuid" => "<prompt-uuid-1>", "subtype" => "cancel_async_message"},
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "type" => "control_request"
+        },
+        %{
+          "request" => %{"subtype" => "interrupt"},
           "request_id" => "ex_mcp_interrupt_<1>",
           "type" => "control_request"
         }
       ]
     }
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{
+      kind: :note,
+      text: "The prompt was just then being taken into the queue: Claude Code did not withdraw it, and the interrupt leaves it queued"
+    },
+    result: %{}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "response" => %{
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "response" => %{"cancelled" => false},
+          "subtype" => "success"
+        },
+        "type" => "control_response"
+      }
+    },
+    result: %{skipped: true, tag: :skip}
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{

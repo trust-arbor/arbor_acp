@@ -184,7 +184,12 @@
       tag: :ok,
       writes: [
         %{
-          "request" => %{"cancel_queued" => true, "subtype" => "interrupt"},
+          "request" => %{"message_uuid" => "<prompt-uuid-1>", "subtype" => "cancel_async_message"},
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "type" => "control_request"
+        },
+        %{
+          "request" => %{"subtype" => "interrupt"},
           "request_id" => "ex_mcp_interrupt_<1>",
           "type" => "control_request"
         }
@@ -194,9 +199,23 @@
   %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{
       kind: :note,
-      text: "A CLI without cancel_queued keeps the prompt queued: it still runs, so it is not answered yet"
+      text: "A CLI without cancel_async_message keeps the prompt queued: it still runs, so it is not answered yet"
     },
     result: %{}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "response" => %{
+          "error" => "Unsupported control request subtype: cancel_async_message",
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "subtype" => "error"
+        },
+        "type" => "control_response"
+      }
+    },
+    result: %{skipped: true, tag: :skip}
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{

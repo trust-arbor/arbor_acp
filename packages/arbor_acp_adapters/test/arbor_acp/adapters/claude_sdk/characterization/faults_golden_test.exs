@@ -10,9 +10,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
   committed fixture under `test/fixtures/acp/claude/faults/`. The fixtures
   pin:
 
-    * `session/cancel` writing the SDK `interrupt` control request with
-      `cancel_queued: true`, and answering every queued prompt of that session with
-      `stopReason: "cancelled"` while leaving the *active* prompt pending
+    * `session/cancel` writing a plain SDK `interrupt` control request
+      (without `cancel_queued`, so Claude Code keeps what waits in its
+      queue), preceded for a pending prompt by a `cancel_async_message` for
+      that prompt's `uuid`, and answering every queued prompt of that
+      session with `stopReason: "cancelled"` while leaving the *active*
+      prompt pending
       until Claude Code's own `result` for the interrupted turn, which
       answers it `cancelled` with that result's usage and `_meta` (the CLI
       reports an interrupt as `error_during_execution` with a null or
@@ -21,16 +24,21 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       cancelled prompt not waiting for subagents; the next prompt keeping
       its own stop reason; and a cancel that names another session, one that
       names none, and one with nothing open at all;
+    * a `cancel_async_message` reply or interrupt receipt that does not
+      withdraw the running prompt (`cancelled: false`, an error from a CLI
+      without the request, a receipt that does not list it) leaving it to
+      its own result;
     * a cancel while the prompt waits in Claude Code's queue behind a turn
-      Claude Code started on its own: the interrupt receipt listing the
-      prompt's `uuid` under `cancelled` answers it `cancelled` at once and
-      starts the next queued prompt, which the stopped turn's aborted result
-      (even one without an `origin`) does not answer; a prompt under
-      `still_queued` waiting for its own result, which the stopped turn's
-      result does not answer even without an `origin`; a stopped turn's
-      result that comes before the receipt, after which the next prompt's
-      own aborted result still answers it; and a receipt that names no
-      pending prompt, or one already answered, changing nothing;
+      Claude Code started on its own: the `cancel_async_message` reply
+      `cancelled: true` answers it `cancelled` at once and starts the next
+      queued prompt, which the stopped turn's aborted result (even one
+      without an `origin`) does not answer; a prompt that the request did
+      not withdraw (a CLI without it, or `cancelled: false`) and that the
+      interrupt receipt lists under `still_queued` waiting for its own
+      result, which the stopped turn's result does not answer even without
+      an `origin`; a stopped turn's result that comes before the reply,
+      after which the next prompt's own aborted result still answers it;
+      and a reply that names no pending prompt changing nothing;
     * the prompt queue: a second prompt being skipped rather than written,
       draining in order on each `result`, and being cancelled wholesale by
       `session/cancel`, `session/close` and `session/delete`;
@@ -69,13 +77,19 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
   `cancellation` test that settles an interrupted prompt and
   `a_queued_prompt_for_another_session_is_kept_by_a_scoped_cancel`.
 
-  Mutation check (2026-12-08): in `claude_sdk/mapper.ex`, ignoring the
-  receipt's `cancelled` list in `interrupt_receipt/4` fails
-  `cancel_answers_a_prompt_claude_code_dropped_from_its_queue` and
-  `the_stopped_turns_result_does_not_answer_the_next_prompt`; dropping the
+  Mutation check (2026-12-08): in `claude_sdk/mapper.ex`, ignoring a
+  `cancel_async_message` reply of `cancelled: true` (`withdraw_reply/5`
+  changing nothing) fails
+  `cancel_answers_a_prompt_claude_code_withdrew_from_its_queue`,
+  `the_stopped_turns_result_does_not_answer_the_next_prompt` and
+  `a_stopped_turns_result_before_the_reply_is_not_owed_again`; dropping the
   owed interrupted result (`owed_interrupted_result?/2` always false) fails
-  the latter. In `claude_sdk.ex`, a plain `interrupt` without
-  `cancel_queued` fails every test that cancels.
+  `the_stopped_turns_result_does_not_answer_the_next_prompt`,
+  `a_still_queued_prompt_is_not_answered_by_a_stopped_turn_without_origin`
+  and `the_stopped_turn_after_a_held_prompt_does_not_answer_the_next_prompt`.
+  In `claude_sdk.ex`, an `interrupt` with `cancel_queued: true` fails every
+  test that cancels, and leaving out the `cancel_async_message` before the
+  interrupt fails every test that cancels a prompt written to Claude Code.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `CLAUDE_GOLDEN=update mix test <this file>[:line]`; that run rewrites
@@ -97,8 +111,13 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       transcript =
         ClaudeGolden.assert_golden(@area, "cancel_writes_the_interrupt_control_request", steps)
 
-      assert %{tag: :ok, writes: [%{"request" => %{"subtype" => "interrupt"}}]} =
-               ClaudeGolden.last_result(transcript)
+      assert %{tag: :ok, writes: [withdraw, interrupt]} = ClaudeGolden.last_result(transcript)
+      assert [uuid] = Flows.prompt_uuids(transcript)
+
+      assert %{"subtype" => "cancel_async_message", "message_uuid" => ^uuid} =
+               withdraw["request"]
+
+      assert interrupt["request"] == %{"subtype" => "interrupt"}
     end
 
     test "cancel_answers_every_queued_prompt" do
@@ -246,8 +265,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       transcript =
         ClaudeGolden.assert_golden(@area, "cancel_without_any_session_still_interrupts", steps)
 
-      assert %{tag: :ok, writes: [%{"request" => %{"subtype" => "interrupt"}}]} =
+      assert %{tag: :ok, writes: [%{"request" => %{"subtype" => "interrupt"} = request}]} =
                ClaudeGolden.last_result(transcript)
+
+      refute Map.has_key?(request, "cancel_queued")
     end
 
     test "the_stopped_turn_after_a_held_prompt_does_not_answer_the_next_prompt" do
@@ -341,7 +362,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
         turn() ++
           [
             Flows.cancel(),
-            {:respond_control, "interrupt", %{"still_queued" => [], "cancelled" => []}},
+            {:respond_control, "cancel_async_message", %{"cancelled" => false}},
+            {:respond_control, "interrupt", %{"still_queued" => []}},
             Flows.result_naming_prompt(-1, interrupted_result(%{"stop_reason" => nil}))
           ]
 
@@ -355,23 +377,46 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert [%{"result" => %{"stopReason" => "cancelled", "usage" => %{"inputTokens" => 12}}}] =
                prompt_responses(transcript)
     end
+
+    test "a_cli_without_cancel_async_message_leaves_the_prompt_to_its_result" do
+      steps =
+        turn() ++
+          [
+            Flows.cancel(),
+            {:note, "A Claude Code without cancel_async_message rejects it"},
+            {:respond_control_error, "cancel_async_message",
+             "Unsupported control request subtype: cancel_async_message"},
+            {:respond_control, "interrupt", %{}},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_cli_without_cancel_async_message_leaves_the_prompt_to_its_result",
+          steps
+        )
+
+      assert [%{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}}] =
+               prompt_responses(transcript)
+    end
   end
 
   # A prompt the client sends while a turn that Claude Code started on its own
   # runs waits in Claude Code's queue, and Claude Code runs it after that turn
-  # (claude-agent-acp 1762ccf). `session/cancel` interrupts the autonomous turn.
+  # (claude-agent-acp 1762ccf). `session/cancel` withdraws the prompt from
+  # that queue with `cancel_async_message` and interrupts the autonomous turn.
   describe "cancel while the prompt waits behind an autonomous turn" do
-    test "cancel_answers_a_prompt_claude_code_dropped_from_its_queue" do
+    test "cancel_answers_a_prompt_claude_code_withdrew_from_its_queue" do
       steps =
         autonomous_turn_then_prompt() ++
           [
             Flows.cancel(),
-            {:note, "cancel_queued: Claude Code drops the waiting prompt and lists it"},
-            {:respond_control, "interrupt",
-             fn transcript ->
-               %{"still_queued" => [], "cancelled" => Flows.prompt_uuids(transcript)}
-             end},
-            {:note, "The stopped turn's own result follows the receipt"},
+            {:note, "Claude Code withdraws the waiting prompt: it will not run"},
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
+            {:note, "The plain interrupt keeps what else waits in Claude Code's queue"},
+            {:respond_control, "interrupt", %{"still_queued" => []}},
+            {:note, "The stopped turn's own result follows the replies"},
             Flows.result(
               interrupted_result(%{
                 "stop_reason" => nil,
@@ -383,7 +428,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       transcript =
         ClaudeGolden.assert_golden(
           @area,
-          "cancel_answers_a_prompt_claude_code_dropped_from_its_queue",
+          "cancel_answers_a_prompt_claude_code_withdrew_from_its_queue",
           steps
         )
 
@@ -393,10 +438,15 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       refute Map.has_key?(result, "usage")
 
       assert %{tag: :messages, messages: [%{"id" => "acp-prompt"}]} =
-               transcript |> Enum.at(-3) |> Map.fetch!(:result)
-
-      assert %{writes: [%{"request" => %{"subtype" => "interrupt", "cancel_queued" => true}}]} =
                transcript |> Enum.at(-5) |> Map.fetch!(:result)
+
+      assert %{writes: [withdraw, interrupt]} =
+               transcript |> Enum.at(-7) |> Map.fetch!(:result)
+
+      assert %{"subtype" => "cancel_async_message", "message_uuid" => "<prompt-uuid-1>"} =
+               withdraw["request"]
+
+      assert interrupt["request"] == %{"subtype" => "interrupt"}
     end
 
     test "cancel_keeps_a_prompt_claude_code_still_runs_until_its_result" do
@@ -405,8 +455,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
           [
             Flows.cancel(),
             {:note,
-             "A CLI without cancel_queued keeps the prompt queued: it still runs, so it " <>
-               "is not answered yet"},
+             "A CLI without cancel_async_message keeps the prompt queued: it still runs, " <>
+               "so it is not answered yet"},
+            {:respond_control_error, "cancel_async_message",
+             "Unsupported control request subtype: cancel_async_message"},
             {:respond_control, "interrupt",
              fn transcript -> %{"still_queued" => Flows.prompt_uuids(transcript)} end},
             Flows.result(
@@ -439,6 +491,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
         autonomous_turn_then_prompt() ++
           [
             Flows.cancel(),
+            {:note,
+             "The prompt was just then being taken into the queue: Claude Code did not " <>
+               "withdraw it, and the interrupt leaves it queued"},
+            {:respond_control, "cancel_async_message", %{"cancelled" => false}},
             {:respond_control, "interrupt",
              fn transcript -> %{"still_queued" => Flows.prompt_uuids(transcript)} end},
             {:note,
@@ -463,25 +519,22 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert List.last(ClaudeGolden.messages(transcript))["id"] == "acp-prompt"
     end
 
-    test "a_stopped_turns_result_before_the_receipt_is_not_owed_again" do
+    test "a_stopped_turns_result_before_the_reply_is_not_owed_again" do
       steps =
         autonomous_turn_then_prompt() ++
           [
             Flows.cancel(),
             Flows.prompt("acp-prompt-2", "second"),
-            {:note, "The stopped turn's result comes in before the interrupt's receipt"},
+            {:note, "The stopped turn's result comes in before the cancel_async_message reply"},
             Flows.result(
               interrupted_result(%{
                 "stop_reason" => nil,
                 "origin" => %{"kind" => "task-notification"}
               })
             ),
-            {:respond_control, "interrupt",
-             fn transcript ->
-               %{"still_queued" => [], "cancelled" => [hd(Flows.prompt_uuids(transcript))]}
-             end},
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
             {:note,
-             "The receipt answers the first prompt and starts the second, which is " <>
+             "The reply answers the first prompt and starts the second, which is " <>
                "cancelled in turn: its aborted result names no prompt, and answers it"},
             Flows.cancel(),
             Flows.result(interrupted_result(%{"stop_reason" => nil}))
@@ -490,7 +543,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       transcript =
         ClaudeGolden.assert_golden(
           @area,
-          "a_stopped_turns_result_before_the_receipt_is_not_owed_again",
+          "a_stopped_turns_result_before_the_reply_is_not_owed_again",
           steps
         )
 
@@ -506,12 +559,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
           [
             Flows.cancel(),
             Flows.prompt("acp-prompt-2", "second"),
-            {:respond_control, "interrupt",
-             fn transcript ->
-               %{"still_queued" => [], "cancelled" => Flows.prompt_uuids(transcript)}
-             end},
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
             {:note,
-             "The receipt answers the first prompt and starts the second. The stopped " <>
+             "The reply answers the first prompt and starts the second. The stopped " <>
                "turn's result has no origin (a scheduler fire) and still ends that turn only"},
             Flows.result(interrupted_result(%{"stop_reason" => nil})),
             Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
@@ -532,24 +582,21 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert ["<prompt-uuid-1>", "<prompt-uuid-2>"] = Flows.prompt_uuids(transcript)
     end
 
-    test "a_late_receipt_does_not_answer_a_settled_prompt" do
+    test "a_late_reply_does_not_answer_a_settled_prompt" do
       steps =
         autonomous_turn_then_prompt() ++
           [
             Flows.cancel(),
             Flows.result_naming_prompt(-1, interrupted_result(%{"stop_reason" => nil})),
             Flows.prompt("acp-prompt-2", "second"),
-            {:note, "The first prompt is answered; a receipt naming it changes nothing"},
-            {:respond_control, "interrupt",
-             fn transcript ->
-               %{"still_queued" => [], "cancelled" => [hd(Flows.prompt_uuids(transcript))]}
-             end}
+            {:note, "The first prompt is answered; a reply for it changes nothing"},
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}}
           ]
 
       transcript =
         ClaudeGolden.assert_golden(
           @area,
-          "a_late_receipt_does_not_answer_a_settled_prompt",
+          "a_late_reply_does_not_answer_a_settled_prompt",
           steps
         )
 

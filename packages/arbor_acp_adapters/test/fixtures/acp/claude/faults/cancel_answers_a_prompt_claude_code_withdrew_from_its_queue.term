@@ -184,7 +184,12 @@
       tag: :ok,
       writes: [
         %{
-          "request" => %{"cancel_queued" => true, "subtype" => "interrupt"},
+          "request" => %{"message_uuid" => "<prompt-uuid-1>", "subtype" => "cancel_async_message"},
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "type" => "control_request"
+        },
+        %{
+          "request" => %{"subtype" => "interrupt"},
           "request_id" => "ex_mcp_interrupt_<1>",
           "type" => "control_request"
         }
@@ -192,11 +197,57 @@
     }
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{kind: :note, text: "Claude Code withdraws the waiting prompt: it will not run"},
+    result: %{}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "response" => %{
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "response" => %{"cancelled" => true},
+          "subtype" => "success"
+        },
+        "type" => "control_response"
+      }
+    },
+    result: %{
+      messages: [
+        %{"id" => "acp-prompt", "jsonrpc" => "2.0", "result" => %{"stopReason" => "cancelled"}}
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{kind: :note, text: "The plain interrupt keeps what else waits in Claude Code's queue"},
+    result: %{}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "response" => %{
+          "request_id" => "ex_mcp_interrupt_<1>",
+          "response" => %{"still_queued" => []},
+          "subtype" => "success"
+        },
+        "type" => "control_response"
+      }
+    },
+    result: %{skipped: true, tag: :skip}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{kind: :note, text: "The stopped turn's own result follows the replies"},
+    result: %{}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{
       kind: :inbound,
       message: %{
         "errors" => [],
         "is_error" => true,
+        "origin" => %{"kind" => "task-notification"},
         "result" => "",
         "session_id" => "00000001-0000-4000-8000-000000000001",
         "stop_reason" => nil,
@@ -208,24 +259,11 @@
           "cache_read_input_tokens" => 3,
           "input_tokens" => 12,
           "output_tokens" => 7
-        },
-        "user_message_uuid" => "<prompt-uuid-1>",
-        "user_message_uuids" => ["<prompt-uuid-1>"]
+        }
       }
     },
     result: %{
       messages: [
-        %{
-          "jsonrpc" => "2.0",
-          "method" => "session/update",
-          "params" => %{
-            "sessionId" => "claude_sdk_<1>",
-            "update" => %{
-              "_meta" => %{"ex_mcp" => %{"claude_sdk" => %{"status" => "completed"}}},
-              "sessionUpdate" => "session_info_update"
-            }
-          }
-        },
         %{
           "jsonrpc" => "2.0",
           "method" => "session/update",
@@ -300,84 +338,26 @@
           }
         },
         %{
-          "id" => "acp-prompt",
           "jsonrpc" => "2.0",
-          "result" => %{
-            "_meta" => %{
-              "ex_mcp" => %{
-                "claude_sdk" => %{
-                  "resultSubtype" => "error_during_execution",
-                  "sessionId" => "00000001-0000-4000-8000-000000000001",
-                  "text" => ""
+          "method" => "session/update",
+          "params" => %{
+            "sessionId" => "claude_sdk_<1>",
+            "update" => %{
+              "_meta" => %{
+                "ex_mcp" => %{
+                  "claude_sdk" => %{
+                    "origin" => "task-notification",
+                    "resultSubtype" => "error_during_execution",
+                    "status" => "autonomous_turn_ended"
+                  }
                 }
               },
-              "quota" => %{
-                "model_usage" => [],
-                "token_count" => %{
-                  "cachedInputTokens" => 3,
-                  "cachedWriteTokens" => 1,
-                  "inputTokens" => 12,
-                  "outputTokens" => 7,
-                  "reasoningOutputTokens" => 0,
-                  "totalTokens" => 23
-                }
-              }
-            },
-            "stopReason" => "cancelled",
-            "usage" => %{
-              "cacheCreationTokens" => 1,
-              "cacheReadTokens" => 3,
-              "inputTokens" => 12,
-              "outputTokens" => 7
+              "sessionUpdate" => "session_info_update"
             }
           }
         }
       ],
       tag: :messages
     }
-  },
-  %Arbor.ACP.Test.ClaudeGolden.Entry{
-    step: %{
-      kind: :outbound,
-      message: %{
-        "id" => "acp-prompt-2",
-        "jsonrpc" => "2.0",
-        "method" => "session/prompt",
-        "params" => %{"prompt" => "second", "sessionId" => "claude_sdk_<1>"}
-      }
-    },
-    result: %{
-      tag: :ok,
-      writes: [
-        %{
-          "message" => %{"content" => [%{"text" => "second", "type" => "text"}], "role" => "user"},
-          "parent_tool_use_id" => nil,
-          "session_id" => "claude_sdk_<1>",
-          "type" => "user",
-          "uuid" => "<prompt-uuid-2>"
-        }
-      ]
-    }
-  },
-  %Arbor.ACP.Test.ClaudeGolden.Entry{
-    step: %{
-      kind: :note,
-      text: "The first prompt is answered; a receipt naming it changes nothing"
-    },
-    result: %{}
-  },
-  %Arbor.ACP.Test.ClaudeGolden.Entry{
-    step: %{
-      kind: :inbound,
-      message: %{
-        "response" => %{
-          "request_id" => "ex_mcp_interrupt_<1>",
-          "response" => %{"cancelled" => ["<prompt-uuid-1>"], "still_queued" => []},
-          "subtype" => "success"
-        },
-        "type" => "control_response"
-      }
-    },
-    result: %{skipped: true, tag: :skip}
   }
 ]

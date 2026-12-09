@@ -184,7 +184,12 @@
       tag: :ok,
       writes: [
         %{
-          "request" => %{"cancel_queued" => true, "subtype" => "interrupt"},
+          "request" => %{"message_uuid" => "<prompt-uuid-1>", "subtype" => "cancel_async_message"},
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "type" => "control_request"
+        },
+        %{
+          "request" => %{"subtype" => "interrupt"},
           "request_id" => "ex_mcp_interrupt_<1>",
           "type" => "control_request"
         }
@@ -208,8 +213,8 @@
       kind: :inbound,
       message: %{
         "response" => %{
-          "request_id" => "ex_mcp_interrupt_<1>",
-          "response" => %{"cancelled" => ["<prompt-uuid-1>"], "still_queued" => []},
+          "request_id" => "ex_mcp_cancel_async_message_<1>",
+          "response" => %{"cancelled" => true},
           "subtype" => "success"
         },
         "type" => "control_response"
@@ -234,7 +239,7 @@
   %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{
       kind: :note,
-      text: "The receipt answers the first prompt and starts the second. The stopped turn's result has no origin (a scheduler fire) and still ends that turn only"
+      text: "The reply answers the first prompt and starts the second. The stopped turn's result has no origin (a scheduler fire) and still ends that turn only"
     },
     result: %{}
   },

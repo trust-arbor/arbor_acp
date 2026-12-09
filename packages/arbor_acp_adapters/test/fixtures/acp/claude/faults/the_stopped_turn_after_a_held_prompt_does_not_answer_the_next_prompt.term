@@ -423,7 +423,7 @@
       tag: :messages_and_write,
       writes: [
         %{
-          "request" => %{"cancel_queued" => true, "subtype" => "interrupt"},
+          "request" => %{"subtype" => "interrupt"},
           "request_id" => "ex_mcp_interrupt_<1>",
           "type" => "control_request"
         }
