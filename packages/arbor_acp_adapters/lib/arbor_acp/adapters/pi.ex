@@ -1147,9 +1147,15 @@ defmodule Arbor.ACP.Adapters.Pi do
 
     {running, abort?, state} =
       case state.pending_prompt do
-        %{acp_id: acp_id, msg_id: msg_id} = prompt ->
+        %{acp_id: acp_id, msg_id: _msg_id} = prompt ->
           response = Envelope.response(acp_id, %{"stopReason" => "cancelled"})
-          turn = %{msg_id: msg_id, model_started?: Map.get(prompt, :model_started?, false)}
+
+          # A `get_state` already sent to confirm a handled reply still ends
+          # the turn when its reply comes (PromptFlow.handled_confirmed?/2).
+          turn =
+            Map.take(prompt, [:msg_id, :model_started?, :handled_probe])
+            |> Map.put_new(:model_started?, false)
+
           state = %{state | pending_prompt: nil, text_acc: [], aborted_turn: turn}
           {[response], true, state}
 

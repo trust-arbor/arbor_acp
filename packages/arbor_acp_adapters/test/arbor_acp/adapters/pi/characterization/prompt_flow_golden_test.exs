@@ -483,6 +483,49 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
                PiGolden.last_result(transcript)
     end
 
+    test "a_setup_during_the_handled_check_still_releases_the_turn" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext noop"),
+            Flows.prompt_reply("handled"),
+            {:note, "A setup answers the prompt as cancelled while the get_state check is out"},
+            Flows.session_new(3),
+            {:respond, "new_session", %{}},
+            {:respond, "get_state", Flows.state_data()},
+            {:respond, "get_available_models", %{"models" => Flows.models()}},
+            {:respond, "get_available_thinking_levels", %{"levels" => ~w(off low medium high)}},
+            {:respond, "get_commands", %{"commands" => []}},
+            {:note, "The check's reply still ends the turn, so the next prompt is written"},
+            {:inbound,
+             fn transcript ->
+               # Writes: the session open's get_state, the check, the setup's.
+               check =
+                 for(%{"type" => "get_state", "id" => id} <- PiGolden.writes(transcript), do: id)
+                 |> Enum.at(-2)
+
+               %{
+                 "type" => "response",
+                 "id" => check,
+                 "command" => "get_state",
+                 "success" => true,
+                 "data" => Flows.state_data()
+               }
+             end},
+            Flows.prompt(4, "after")
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "a_setup_during_the_handled_check_still_releases_the_turn",
+          steps
+        )
+
+      assert %{writes: [%{"type" => "prompt", "message" => "after"}]} =
+               PiGolden.last_result(transcript)
+    end
+
     test "handled_reply_releases_the_turn_a_setup_aborted" do
       steps =
         Flows.open_session(1) ++
