@@ -527,11 +527,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
           | pending_controls: pending
         })
 
-      {{:interrupt, prompt_id, uuid, result_seen?}, pending} ->
-        interrupt_receipt(response, prompt_id, uuid, result_seen?, %{
-          state
-          | pending_controls: pending
-        })
+      {{:interrupt, _prompt_id, uuid, result_seen?}, pending} ->
+        interrupt_receipt(response, uuid, result_seen?, %{state | pending_controls: pending})
 
       {_kind, pending} ->
         {[], [], %{state | pending_controls: pending}}
@@ -548,76 +545,77 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # The reply to the `cancel_async_message` that `session/cancel` sent for
   # the pending prompt `prompt_id`, before its interrupt. `cancelled: true`
   # says that Claude Code took the prompt out of its queue, where it waited
-  # behind a turn Claude Code started on its own, and will never run it: no
-  # result will answer it, so it is answered now and the next locally queued
-  # prompt starts. The turn it waited behind is the one the interrupt stops,
-  # and that turn's aborted result is owed (owed_interrupted_result?/2) unless
-  # it came in before this reply (`result_seen?`). `cancelled: false` says
-  # that the prompt was not in the queue: it was running, and the interrupted
-  # turn's result names it and answers it, unless the interrupt's receipt
-  # lists it as still queued (interrupt_receipt/5). A CLI without the request
-  # answers with an error (handle_control_response/2), which changes nothing.
-  # A reply for a prompt that is no longer pending changes nothing either.
-  defp withdraw_reply(
-         %{"cancelled" => true},
-         prompt_id,
-         uuid,
-         result_seen?,
-         %{pending_prompt_id: prompt_id} = state
-       )
-       when is_binary(uuid) do
-    message = Envelope.response(prompt_id, %{"stopReason" => "cancelled"})
+  # behind a turn Claude Code started on its own, and will never run it.
+  # That turn is the one the interrupt stops, so its aborted result is owed
+  # (owed_interrupted_result?/2) unless it came in before this reply
+  # (`result_seen?`), whether or not the prompt is still pending: Claude
+  # Code outlives a `session/close` that answered it in an unmanaged
+  # connection. No result will answer the prompt, so if it is still the
+  # pending one, by its id and its uuid (a client may reuse the id of a
+  # prompt it closed), it is answered now and the next locally queued
+  # prompt starts.
+  #
+  # `cancelled: false` says that the prompt was not in the queue: it was
+  # running, and the interrupted turn's result names it and answers it,
+  # unless the interrupt's receipt lists it as still queued
+  # (interrupt_receipt/4). A CLI without the request answers with an error
+  # (handle_control_response/2), which changes nothing.
+  defp withdraw_reply(%{"cancelled" => true}, prompt_id, uuid, result_seen?, state) do
+    state = owe_stopped_turn(state, result_seen?)
 
-    # The stopped turn's accumulators are left to its result, which ends
-    # that turn (end_autonomous_turn/2), also when it has no origin (a
-    # scheduler fire), so it cannot answer a queued prompt started below.
-    state = %{
-      state
-      | pending_prompt_id: nil,
-        pending_prompt_uuid: nil,
-        cancelled_prompt_id: nil,
-        active_prompt_session_id: nil,
-        background_subagents: MapSet.new(),
-        deferred_result: nil,
-        turn_model_usage: %{},
-        interrupted_result_owed?: state.interrupted_result_owed? or not result_seen?
-    }
+    case state do
+      %{pending_prompt_id: ^prompt_id, pending_prompt_uuid: ^uuid} when is_binary(uuid) ->
+        message = Envelope.response(prompt_id, %{"stopReason" => "cancelled"})
 
-    {writes, state} = start_next_queued_prompt(state)
-    {[message], writes, state}
+        # The stopped turn's accumulators are left to its result, which ends
+        # that turn (end_autonomous_turn/2), also when it has no origin (a
+        # scheduler fire), so it cannot answer a queued prompt started below.
+        state = %{
+          state
+          | pending_prompt_id: nil,
+            pending_prompt_uuid: nil,
+            cancelled_prompt_id: nil,
+            active_prompt_session_id: nil,
+            background_subagents: MapSet.new(),
+            deferred_result: nil,
+            turn_model_usage: %{}
+        }
+
+        {writes, state} = start_next_queued_prompt(state)
+        {[message], writes, state}
+
+      _other ->
+        {[], [], state}
+    end
   end
 
   defp withdraw_reply(_response, _prompt_id, _uuid, _result_seen?, state), do: {[], [], state}
 
-  # The receipt of the plain `interrupt` that `session/cancel` sent for the
-  # pending prompt `prompt_id`. CLIs with `interrupt_receipt_v1` list under
-  # `still_queued` the messages that wait in Claude Code's queue and survive
-  # the interrupt. The prompt there waited behind a turn Claude Code started
-  # on its own, and the `cancel_async_message` before the interrupt did not
-  # withdraw it (an older CLI, or a prompt being queued just then); it still
-  # runs after that turn, stays pending, and its own result answers it
-  # `cancelled`. The turn the interrupt stopped was not its, so that turn's
-  # aborted result is owed (owed_interrupted_result?/2), unless it came in
-  # before this receipt (`result_seen?`). A prompt not listed was running,
-  # and the interrupted result names it. Older CLIs answer with no list.
-  defp interrupt_receipt(
-         response,
-         prompt_id,
-         uuid,
-         result_seen?,
-         %{pending_prompt_id: prompt_id} = state
-       )
+  # The receipt of the plain `interrupt` that `session/cancel` sent while
+  # the prompt with `uuid` was pending. CLIs with `interrupt_receipt_v1`
+  # list under `still_queued` the messages that wait in Claude Code's queue
+  # and survive the interrupt. A prompt there waited behind a turn Claude
+  # Code started on its own, and the `cancel_async_message` before the
+  # interrupt did not withdraw it (an older CLI, or a prompt being queued
+  # just then): it still runs after that turn, and its own result answers
+  # it `cancelled`. The turn the interrupt stopped was not its, so that
+  # turn's aborted result is owed (owed_interrupted_result?/2) unless it
+  # came in before this receipt (`result_seen?`). That is a fact about the
+  # turn, so the receipt does not look at the prompt pending now, which may
+  # be another one with the same id. A prompt not listed was running, and
+  # the interrupted result names it. Older CLIs answer with no list.
+  defp interrupt_receipt(response, uuid, result_seen?, state)
        when is_map(response) and is_binary(uuid) do
-    if listed?(response["still_queued"], uuid) do
-      owed? = state.interrupted_result_owed? or not result_seen?
-      {[], [], %{state | interrupted_result_owed?: owed?}}
-    else
-      {[], [], state}
-    end
+    if listed?(response["still_queued"], uuid),
+      do: {[], [], owe_stopped_turn(state, result_seen?)},
+      else: {[], [], state}
   end
 
-  defp interrupt_receipt(_response, _prompt_id, _uuid, _result_seen?, state),
-    do: {[], [], state}
+  defp interrupt_receipt(_response, _uuid, _result_seen?, state), do: {[], [], state}
+
+  defp owe_stopped_turn(state, result_seen?) do
+    if result_seen?, do: state, else: %{state | interrupted_result_owed?: true}
+  end
 
   defp listed?(uuids, uuid) when is_list(uuids), do: uuid in uuids
   defp listed?(_uuids, _uuid), do: false
@@ -1209,7 +1207,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   defp autonomous_result?(_result, _state), do: false
 
   # After a cancel interrupted a turn that was not the cancelled prompt's
-  # (withdraw_reply/5, interrupt_receipt/5, or a prompt that had its result
+  # (withdraw_reply/5, interrupt_receipt/4, or a prompt that had its result
   # already, see ClaudeSDK.cancel_pending_prompt/2), the first result is the
   # stopped turn's when it is aborted and names no pending prompt, whatever
   # its origin (claude-agent-acp `AsyncTaskRuntime.startedByClaudeCode`).

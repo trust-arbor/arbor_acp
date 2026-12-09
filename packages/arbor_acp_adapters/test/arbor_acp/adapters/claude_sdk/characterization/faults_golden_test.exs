@@ -41,8 +41,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       an `origin`; a stopped turn's result that comes before the reply,
       after which the next prompt's own aborted result still answers it;
       a stopped turn's result that pays one cancel's debt not counting as
-      the turn a later cancel stopped; and a reply that names no pending
-      prompt changing nothing;
+      the turn a later cancel stopped; and a reply or receipt that comes
+      after its prompt was answered (by its result, or by a `session/close`
+      before a prompt reuses its id) answering no prompt, while the turn the
+      interrupt stopped is still owed;
     * the prompt queue: a second prompt being skipped rather than written,
       draining in order on each `result`, and being cancelled wholesale by
       `session/cancel`, `session/close` and `session/delete`;
@@ -104,6 +106,13 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
   `claude_sdk.ex`, owing a result whenever a held prompt is cancelled
   (`cancel_pending_prompt/2` ignoring `turn_active?`) fails
   `an_idle_cancel_of_a_held_prompt_owes_no_result`.
+
+  Mutation check (2026-12-08, agy r3 finding 5): in `claude_sdk/mapper.ex`,
+  answering a `cancelled: true` reply's prompt by its JSON-RPC id alone
+  fails `a_reply_for_a_closed_prompt_does_not_answer_its_reused_id`;
+  owing the stopped turn only while the reply's or receipt's prompt is
+  still pending fails it and
+  `a_receipt_after_its_prompt_closed_still_owes_the_stopped_turn`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `CLAUDE_GOLDEN=update mix test <this file>[:line]`; that run rewrites
@@ -679,6 +688,79 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
 
       assert third["stopReason"] == "end_turn"
       assert get_in(third, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Third."
+    end
+
+    test "a_reply_for_a_closed_prompt_does_not_answer_its_reused_id" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:note, "The session closes before Claude Code replies; the prompt is answered"},
+            Flows.session_close("acp-close"),
+            Flows.session_new("acp-new-2"),
+            {:note, "The client reuses the closed prompt's JSON-RPC id"},
+            Flows.prompt("acp-prompt", "again"),
+            {:note,
+             "Claude Code withdrew the closed prompt, not this one: the new prompt " <>
+               "still runs, after the stopped turn"},
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
+            {:note, "The stopped turn has no origin and ends that turn only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.text_delta("Again."),
+            Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_reply_for_a_closed_prompt_does_not_answer_its_reused_id",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt", "result" => again}
+             ] = prompt_responses(transcript)
+
+      assert again["stopReason"] == "end_turn"
+      assert get_in(again, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Again."
+    end
+
+    test "a_receipt_after_its_prompt_closed_still_owes_the_stopped_turn" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:respond_control_error, "cancel_async_message",
+             "Unsupported control request subtype: cancel_async_message"},
+            Flows.session_close("acp-close"),
+            Flows.session_new("acp-new-2"),
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note,
+             "The receipt still lists the closed prompt: the turn the interrupt stopped " <>
+               "was not the new prompt's"},
+            {:respond_control, "interrupt",
+             fn transcript -> %{"still_queued" => [hd(Flows.prompt_uuids(transcript))]} end},
+            {:note, "The stopped turn has no origin and ends that turn only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.text_delta("Second."),
+            Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_receipt_after_its_prompt_closed_still_owes_the_stopped_turn",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => second}
+             ] = prompt_responses(transcript)
+
+      assert second["stopReason"] == "end_turn"
+      assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
     end
 
     test "a_late_reply_does_not_answer_a_settled_prompt" do

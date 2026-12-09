@@ -178,7 +178,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # cancelled prompt's, and that turn's aborted result is still to come:
     # it ends that turn only (Mapper.owed_interrupted_result?/2). Set when
     # Claude Code withdrew the prompt from its queue or reports it still
-    # queued (Mapper.withdraw_reply/5, Mapper.interrupt_receipt/5), or when a
+    # queued (Mapper.withdraw_reply/5, Mapper.interrupt_receipt/4), or when a
     # prompt that had its result already is cancelled while Claude Code runs
     # a turn (cancel_pending_prompt/2).
     interrupted_result_owed?: false,
@@ -2694,7 +2694,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
   # The interrupt of a cancel that leaves its prompt pending carries the
   # prompt, whose uuid the receipt may list as still queued
-  # (Mapper.interrupt_receipt/5), and whether the stopped turn's aborted
+  # (Mapper.interrupt_receipt/4), and whether the stopped turn's aborted
   # result has come in before the receipt.
   defp interrupt_control(%{pending_prompt_id: id, cancelled_prompt_id: id} = state)
        when not is_nil(id),
