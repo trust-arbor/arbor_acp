@@ -513,8 +513,11 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
         messages = initialization_updates(state)
         {messages, [], state}
 
-      {{:interrupt, prompt_id, uuid}, pending} ->
-        interrupt_receipt(response, prompt_id, uuid, %{state | pending_controls: pending})
+      {{:interrupt, prompt_id, uuid, result_seen?}, pending} ->
+        interrupt_receipt(response, prompt_id, uuid, result_seen?, %{
+          state
+          | pending_controls: pending
+        })
 
       {_kind, pending} ->
         {[], [], %{state | pending_controls: pending}}
@@ -534,45 +537,75 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # their uuids under `cancelled` (CLIs with `interrupt_cancel_queued_v1`).
   # A prompt there waited behind a turn Claude Code started on its own, and
   # will never run, so no result will answer it: it is answered now. A prompt
-  # under `still_queued` (a CLI that ignores `cancel_queued`) still runs after
-  # the interrupt; it stays pending, and its own result answers it
-  # `cancelled`. So does a prompt in neither list: it was running, and the
-  # interrupted result names it.
+  # under `still_queued` (CLIs with `interrupt_receipt_v1` that ignore
+  # `cancel_queued`) also waited behind such a turn, but still runs after it;
+  # it stays pending, and its own result answers it `cancelled`. Either way
+  # the turn the interrupt stopped was not the prompt's, so its aborted
+  # result is owed (owed_interrupted_result?/2), unless it came in before
+  # this receipt (`result_seen?`). A prompt in neither list was running, and
+  # the interrupted result names it. Older CLIs answer with no lists.
   defp interrupt_receipt(
-         %{"cancelled" => cancelled},
+         response,
          prompt_id,
          uuid,
+         result_seen?,
          %{pending_prompt_id: prompt_id} = state
        )
-       when is_list(cancelled) and is_binary(uuid) do
-    if uuid in cancelled do
-      response = Envelope.response(prompt_id, %{"stopReason" => "cancelled"})
+       when is_map(response) and is_binary(uuid) do
+    cond do
+      listed?(response["cancelled"], uuid) ->
+        message = Envelope.response(prompt_id, %{"stopReason" => "cancelled"})
 
-      # The turn the interrupt stopped was not the prompt's, and its aborted
-      # result comes after this receipt. It ends that turn
-      # (end_autonomous_turn/2), also when it has no origin (a scheduler fire),
-      # so it cannot answer a queued prompt started below; its accumulators
-      # are left to it.
-      state = %{
-        state
-        | pending_prompt_id: nil,
-          pending_prompt_uuid: nil,
-          cancelled_prompt_id: nil,
-          active_prompt_session_id: nil,
-          background_subagents: MapSet.new(),
-          deferred_result: nil,
-          turn_model_usage: %{},
-          interrupted_result_owed?: true
-      }
+        # The stopped turn's accumulators are left to its result, which ends
+        # that turn (end_autonomous_turn/2), also when it has no origin (a
+        # scheduler fire), so it cannot answer a queued prompt started below.
+        state = %{
+          state
+          | pending_prompt_id: nil,
+            pending_prompt_uuid: nil,
+            cancelled_prompt_id: nil,
+            active_prompt_session_id: nil,
+            background_subagents: MapSet.new(),
+            deferred_result: nil,
+            turn_model_usage: %{},
+            interrupted_result_owed?: not result_seen?
+        }
 
-      {writes, state} = start_next_queued_prompt(state)
-      {[response], writes, state}
-    else
-      {[], [], state}
+        {writes, state} = start_next_queued_prompt(state)
+        {[message], writes, state}
+
+      listed?(response["still_queued"], uuid) ->
+        {[], [], %{state | interrupted_result_owed?: not result_seen?}}
+
+      true ->
+        {[], [], state}
     end
   end
 
-  defp interrupt_receipt(_response, _prompt_id, _uuid, state), do: {[], [], state}
+  defp interrupt_receipt(_response, _prompt_id, _uuid, _result_seen?, state),
+    do: {[], [], state}
+
+  defp listed?(uuids, uuid) when is_list(uuids), do: uuid in uuids
+  defp listed?(_uuids, _uuid), do: false
+
+  # An aborted result that does not name the prompt an interrupt carries is
+  # the turn that interrupt stopped, when the prompt waited in Claude Code's
+  # queue: the receipt that comes after it must not leave that result owed.
+  defp note_stopped_result(%{"terminal_reason" => reason} = result, state)
+       when reason in ["aborted_streaming", "aborted_tools"] do
+    controls =
+      Map.new(state.pending_controls, fn
+        {id, {:interrupt, prompt_id, uuid, false}} when is_binary(uuid) ->
+          {id, {:interrupt, prompt_id, uuid, not answers_prompt?(result, uuid)}}
+
+        other ->
+          other
+      end)
+
+    %{state | pending_controls: controls}
+  end
+
+  defp note_stopped_result(_result, state), do: state
 
   defp handle_control_request(
          request_id,
@@ -1091,6 +1124,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
     state =
       %{state | interrupted_result_owed?: false}
+      |> then(&note_stopped_result(result, &1))
       |> finalize_block()
       |> Map.put(
         :fast_mode_enabled,
@@ -1135,8 +1169,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
   defp autonomous_result?(_result, _state), do: false
 
-  # After an interrupt dropped the cancelled prompt from Claude Code's queue
-  # (interrupt_receipt/4), the first result is the stopped turn's when it is
+  # After an interrupt receipt listed the cancelled prompt as dropped from or
+  # still in Claude Code's queue (interrupt_receipt/5), the first result is the stopped turn's when it is
   # aborted and names no pending prompt, whatever its origin (claude-agent-acp
   # `AsyncTaskRuntime.startedByClaudeCode`). Any result ends the debt.
   defp owed_interrupted_result?(

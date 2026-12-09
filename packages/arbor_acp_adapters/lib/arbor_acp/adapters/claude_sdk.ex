@@ -173,9 +173,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # for a session id it has not been given yet).
     auto_fallback_warned?: false,
     auto_fallback_pending?: false,
-    # True after an interrupt dropped the cancelled prompt from Claude Code's
-    # queue: the turn it stopped was not the prompt's, and that turn's aborted
-    # result is still to come (see Mapper.interrupt_receipt/4).
+    # True after an interrupt receipt listed the cancelled prompt as dropped
+    # from or still in Claude Code's queue: the turn it stopped was not the
+    # prompt's, and that turn's aborted result is still to come (see
+    # Mapper.interrupt_receipt/5).
     interrupted_result_owed?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
@@ -2552,6 +2553,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           state
           | session_id: nil,
             claude_session_id: nil,
+            interrupted_result_owed?: false,
             text_acc: [],
             thinking_acc: [],
             thinking_blocks: [],
@@ -2642,10 +2644,11 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
   # The interrupt of a cancel that leaves its prompt pending carries the
   # prompt, whose uuid the receipt may list as dropped from Claude Code's
-  # queue (Mapper.interrupt_receipt/4).
+  # queue or still queued (Mapper.interrupt_receipt/5), and whether the
+  # stopped turn's aborted result has come in before the receipt.
   defp interrupt_control(%{pending_prompt_id: id, cancelled_prompt_id: id} = state)
        when not is_nil(id),
-       do: {:interrupt, id, state.pending_prompt_uuid}
+       do: {:interrupt, id, state.pending_prompt_uuid, false}
 
   defp interrupt_control(_state), do: :interrupt
 

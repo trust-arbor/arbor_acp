@@ -26,8 +26,11 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       prompt's `uuid` under `cancelled` answers it `cancelled` at once and
       starts the next queued prompt, which the stopped turn's aborted result
       (even one without an `origin`) does not answer; a prompt under
-      `still_queued` waiting for its own result; and a receipt that names
-      no pending prompt, or one already answered, changing nothing;
+      `still_queued` waiting for its own result, which the stopped turn's
+      result does not answer even without an `origin`; a stopped turn's
+      result that comes before the receipt, after which the next prompt's
+      own aborted result still answers it; and a receipt that names no
+      pending prompt, or one already answered, changing nothing;
     * the prompt queue: a second prompt being skipped rather than written,
       draining in order on each `result`, and being cancelled wholesale by
       `session/cancel`, `session/close` and `session/delete`;
@@ -393,6 +396,72 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert result["usage"]["inputTokens"] == 12
       assert get_in(result, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Hello."
       assert List.last(ClaudeGolden.messages(transcript))["id"] == "acp-prompt"
+    end
+
+    test "a_still_queued_prompt_is_not_answered_by_a_stopped_turn_without_origin" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:respond_control, "interrupt",
+             fn transcript -> %{"still_queued" => Flows.prompt_uuids(transcript)} end},
+            {:note,
+             "The stopped turn has no origin (a scheduler fire): the receipt says it " <>
+               "was not the prompt's, so it ends that turn only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            {:note, "Claude Code runs the prompt and names it in its result"},
+            Flows.text_delta("Hello."),
+            Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_still_queued_prompt_is_not_answered_by_a_stopped_turn_without_origin",
+          steps
+        )
+
+      assert [%{"id" => "acp-prompt", "result" => result}] = prompt_responses(transcript)
+      assert result["stopReason"] == "cancelled"
+      assert get_in(result, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Hello."
+      assert List.last(ClaudeGolden.messages(transcript))["id"] == "acp-prompt"
+    end
+
+    test "a_stopped_turns_result_before_the_receipt_is_not_owed_again" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note, "The stopped turn's result comes in before the interrupt's receipt"},
+            Flows.result(
+              interrupted_result(%{
+                "stop_reason" => nil,
+                "origin" => %{"kind" => "task-notification"}
+              })
+            ),
+            {:respond_control, "interrupt",
+             fn transcript ->
+               %{"still_queued" => [], "cancelled" => [hd(Flows.prompt_uuids(transcript))]}
+             end},
+            {:note,
+             "The receipt answers the first prompt and starts the second, which is " <>
+               "cancelled in turn: its aborted result names no prompt, and answers it"},
+            Flows.cancel(),
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_stopped_turns_result_before_the_receipt_is_not_owed_again",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => %{"stopReason" => "cancelled"}}
+             ] = prompt_responses(transcript)
     end
 
     test "the_stopped_turns_result_does_not_answer_the_next_prompt" do
