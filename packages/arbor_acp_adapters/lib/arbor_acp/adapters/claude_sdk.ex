@@ -1302,30 +1302,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     session_id = params["sessionId"] || state.active_prompt_session_id || state.session_id
     {cancelled_messages, state} = cancel_queued_prompts(state, session_id)
     {settled_messages, writes, state} = cancel_pending_prompt(state, session_id)
-    {withdraw, state} = withdraw_cancelled_prompt(state)
-    request_id = control_id("interrupt")
+    {data, state} = cancel_writes(writes, state)
 
-    state = %{
-      state
-      | pending_controls: Map.put(state.pending_controls, request_id, interrupt_control(state))
-    }
-
-    # A plain interrupt, as claude-agent-acp's v1 cancel sends: Claude Code
-    # keeps what waits in its queue, such as the notification of a background
-    # task that ended, and runs it next. Only the cancelled prompt is taken
-    # out of the queue, by the `cancel_async_message` written before the
-    # interrupt so that the interrupt cannot let the queue hand it to a turn
-    # first. A queued prompt that the settle above started goes after both.
-    interrupt =
-      request_id
-      |> ClaudeProtocol.control_request(%{"subtype" => "interrupt"})
-      |> ClaudeProtocol.line()
-
-    data = withdraw ++ [interrupt | writes]
-
-    case settled_messages ++ cancelled_messages do
-      [] -> {:ok, data, state}
-      messages -> {:messages_and_write, messages, data, state}
+    case {settled_messages ++ cancelled_messages, data} do
+      {[], []} -> {:ok, :skip, state}
+      {[], data} -> {:ok, data, state}
+      {messages, data} -> {:messages_and_write, messages, data, state}
     end
   end
 
@@ -2694,6 +2676,49 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
   defp withdraw_cancelled_prompt(state), do: {[], state}
 
+  # A plain interrupt, as claude-agent-acp's v1 cancel sends: Claude Code
+  # keeps what waits in its queue, such as the notification of a background
+  # task that ended, and runs it next. Only the cancelled prompt is taken
+  # out of the queue, by the `cancel_async_message` written before the
+  # interrupt so that the interrupt cannot let the queue hand it to a turn
+  # first. A queued prompt that the settle before started goes after both.
+  #
+  # A repeated cancel of a prompt whose cancel Claude Code has not answered
+  # yet adds nothing: Claude Code takes both requests at once, so a second
+  # interrupt stops no other turn, and its reply would owe that turn's
+  # result again after the first reply's debt is paid.
+  defp cancel_writes(writes, state) do
+    if cancel_in_flight?(state) do
+      {writes, state}
+    else
+      {withdraw, state} = withdraw_cancelled_prompt(state)
+      request_id = control_id("interrupt")
+
+      state = %{
+        state
+        | pending_controls: Map.put(state.pending_controls, request_id, interrupt_control(state))
+      }
+
+      interrupt =
+        request_id
+        |> ClaudeProtocol.control_request(%{"subtype" => "interrupt"})
+        |> ClaudeProtocol.line()
+
+      {withdraw ++ [interrupt | writes], state}
+    end
+  end
+
+  defp cancel_in_flight?(
+         %{pending_prompt_id: id, cancelled_prompt_id: id, pending_prompt_uuid: uuid} = state
+       )
+       when not is_nil(id) and is_binary(uuid) do
+    Enum.any?(state.pending_controls, fn {_request_id, control} ->
+      match?({kind, ^id, ^uuid, _seen?} when kind in [:interrupt, :withdraw], control)
+    end)
+  end
+
+  defp cancel_in_flight?(_state), do: false
+
   # The interrupt of a cancel that leaves its prompt pending carries the
   # prompt, whose uuid the receipt may list as still queued
   # (Mapper.interrupt_receipt/4), and whether the stopped turn's aborted
@@ -2710,7 +2735,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   defp forget_process_turn(state) do
     controls =
       Map.reject(state.pending_controls, fn {_id, control} ->
-        match?({:interrupt, _, _, _}, control) or match?({:withdraw, _, _, _}, control)
+        control == :interrupt or match?({:interrupt, _, _, _}, control) or
+          match?({:withdraw, _, _, _}, control)
       end)
 
     %{state | interrupted_result_owed?: false, turn_active?: false, pending_controls: controls}

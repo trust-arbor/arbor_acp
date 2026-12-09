@@ -274,7 +274,9 @@ defmodule Arbor.ACP.Adapters.ManagedSessionLifecycleTest do
 
     stale = %{
       "ex_mcp_cancel_async_message_1" => {:withdraw, "prompt", "uuid", false},
-      "ex_mcp_interrupt_2" => {:interrupt, "prompt", "uuid", false}
+      "ex_mcp_interrupt_2" => {:interrupt, "prompt", "uuid", false},
+      # The interrupt of a cancel whose prompt was answered at once.
+      "ex_mcp_interrupt_3" => :interrupt
     }
 
     state = %{

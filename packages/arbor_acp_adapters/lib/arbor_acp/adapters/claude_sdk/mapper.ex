@@ -337,9 +337,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
   def reduce_message(_event, state), do: {[], [], state}
 
-  # Output of the main conversation (not a subagent's, which names the Task
-  # tool use in `parent_tool_use_id`) means that Claude Code runs a turn, and
-  # that a result will end it.
+  # A turn's `system/init` or output of the main conversation (not a
+  # subagent's, which names the Task tool use in `parent_tool_use_id`) means
+  # that Claude Code runs a turn, and that a result will end it.
   defp note_turn_output(state, %{"parent_tool_use_id" => parent}) when not is_nil(parent),
     do: state
 
@@ -350,11 +350,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   """
   @spec replay_messages([map()], map()) :: {[map()], map()}
   def replay_messages(events, state) when is_list(events) do
-    Enum.reduce(events, {[], state}, fn event, {messages, acc} ->
-      acc = remember_message_id(event, acc)
-      {replay_messages, acc} = replay_message(event, acc)
-      {messages ++ replay_messages, acc}
-    end)
+    {messages, replayed} =
+      Enum.reduce(events, {[], state}, fn event, {messages, acc} ->
+        acc = remember_message_id(event, acc)
+        {replay_messages, acc} = replay_message(event, acc)
+        {messages ++ replay_messages, acc}
+      end)
+
+    # History is no live turn: a transcript has no results, and its messages
+    # must not say that Claude Code runs a turn or end a cancel's debt.
+    {messages, Map.merge(replayed, Map.take(state, [:turn_active?, :interrupted_result_owed?]))}
   end
 
   @doc """
@@ -561,7 +566,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # (interrupt_receipt/4). A CLI without the request answers with an error
   # (handle_control_response/2), which changes nothing.
   defp withdraw_reply(%{"cancelled" => true}, prompt_id, uuid, result_seen?, state) do
-    state = owe_stopped_turn(state, result_seen?)
+    state = owe_running_turn(state, result_seen?)
 
     case state do
       %{pending_prompt_id: ^prompt_id, pending_prompt_uuid: ^uuid} when is_binary(uuid) ->
@@ -607,31 +612,38 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   defp interrupt_receipt(response, uuid, result_seen?, state)
        when is_map(response) and is_binary(uuid) do
     if listed?(response["still_queued"], uuid),
-      do: {[], [], owe_stopped_turn(state, result_seen?)},
+      do: {[], [], owe_running_turn(state, result_seen?)},
       else: {[], [], state}
   end
 
   defp interrupt_receipt(_response, _uuid, _result_seen?, state), do: {[], [], state}
 
-  defp owe_stopped_turn(state, result_seen?) do
-    if result_seen?, do: state, else: %{state | interrupted_result_owed?: true}
+  # The interrupt stopped a turn whose aborted result is still to come,
+  # unless it came already or no turn ran: Claude Code had received the
+  # prompt but not yet taken it for a turn when it was idle, and then the
+  # interrupt stops nothing.
+  defp owe_running_turn(state, result_seen?) do
+    if result_seen? or not state.turn_active?,
+      do: state,
+      else: %{state | interrupted_result_owed?: true}
   end
 
   defp listed?(uuids, uuid) when is_list(uuids), do: uuid in uuids
   defp listed?(_uuids, _uuid), do: false
 
-  # An aborted result that does not name the prompt a cancel's controls carry
-  # is the turn that cancel's interrupt stopped, when the prompt waited in
-  # Claude Code's queue: the reply that comes after it must not leave that
-  # result owed. A result that pays an earlier cancel's debt is that
-  # cancel's stopped turn, not this one's (handle_result/2).
-  defp note_stopped_result(%{"terminal_reason" => reason} = result, state)
+  # An aborted result that comes before a cancel's reply ends the turn that
+  # cancel's interrupt stopped: when it does not name the prompt, the turn
+  # the prompt waited behind; when it does, the prompt's own, and then no
+  # other turn was stopped. Either way the reply must not leave a result
+  # owed. A result that pays an earlier cancel's debt is that cancel's
+  # stopped turn, not this one's (handle_result/2).
+  defp note_stopped_result(%{"terminal_reason" => reason}, state)
        when reason in ["aborted_streaming", "aborted_tools"] do
     controls =
       Map.new(state.pending_controls, fn
         {id, {kind, prompt_id, uuid, false}}
         when kind in [:interrupt, :withdraw] and is_binary(uuid) ->
-          {id, {kind, prompt_id, uuid, not answers_prompt?(result, uuid)}}
+          {id, {kind, prompt_id, uuid, true}}
 
         other ->
           other
@@ -1416,9 +1428,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   defp result_text_chunk(_session_id, _text, _state), do: nil
 
   defp handle_system(%{"subtype" => "init"} = event, state) do
+    # Claude Code writes `system/init` as each turn starts, before its first
+    # request: the earliest sign that a turn runs.
     state =
       state
       |> maybe_set_session(event)
+      |> note_turn_output(event)
       |> maybe_set(:model, event["model"])
       |> maybe_set(:permission_mode, event["permissionMode"])
       |> Map.put(

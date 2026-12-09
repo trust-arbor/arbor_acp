@@ -804,6 +804,186 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
     end
 
+    test "a_turn_is_running_from_its_init" do
+      steps =
+        turn() ++
+          [
+            Flows.system("task_started", %{
+              "task_id" => "task-1",
+              "subagent_type" => "explorer",
+              "description" => "Explore"
+            }),
+            Flows.result(%{"stop_reason" => "end_turn", "result" => "held answer"}),
+            {:note,
+             "Claude Code starts a turn of its own while the prompt waits, and has " <>
+               "streamed nothing yet"},
+            Flows.system_init(),
+            Flows.cancel(),
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note, "The interrupt stopped that turn; its aborted result ends it only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.text_delta("Second."),
+            Flows.result_naming_prompt(-1, %{"stop_reason" => "end_turn"})
+          ]
+
+      transcript = ClaudeGolden.assert_golden(@area, "a_turn_is_running_from_its_init", steps)
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => second}
+             ] = prompt_responses(transcript)
+
+      assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
+    end
+
+    test "a_replayed_transcript_is_no_running_turn" do
+      session = Flows.session_uuid(1)
+
+      history =
+        Flows.session_jsonl(session, [
+          %{
+            "type" => "user",
+            "uuid" => "user-1",
+            "cwd" => Flows.cwd(),
+            "timestamp" => "2026-01-01T00:00:00Z",
+            "message" => %{"role" => "user", "content" => "hello"}
+          },
+          %{
+            "type" => "assistant",
+            "uuid" => "assistant-1",
+            "timestamp" => "2026-01-01T00:00:01Z",
+            "message" => %{
+              "role" => "assistant",
+              "content" => [%{"type" => "text", "text" => "hi there"}]
+            }
+          }
+        ])
+
+      steps = [
+        history,
+        Flows.session_load("acp-load", session),
+        Flows.prompt("acp-prompt", "first"),
+        Flows.system("task_started", %{
+          "task_id" => "task-1",
+          "subagent_type" => "explorer",
+          "description" => "Explore"
+        }),
+        Flows.result(%{"stop_reason" => "end_turn", "result" => "held answer"}),
+        {:note, "The session is loaded again while the prompt waits; Claude Code is idle"},
+        Flows.session_load("acp-load-2", session),
+        {:note, "The replayed history runs no turn, so the interrupt stops nothing"},
+        Flows.cancel(),
+        Flows.prompt("acp-prompt-2", "second"),
+        Flows.text_delta("Second."),
+        Flows.cancel(),
+        {:note,
+         "An aborted result that names no prompt (an older CLI) is the second " <>
+           "prompt's own"},
+        Flows.result(interrupted_result(%{"stop_reason" => nil}))
+      ]
+
+      transcript =
+        ClaudeGolden.assert_golden(@area, "a_replayed_transcript_is_no_running_turn", steps)
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => %{"stopReason" => "cancelled"}}
+             ] = prompt_responses(transcript)
+    end
+
+    test "an_idle_withdrawal_owes_no_result" do
+      steps =
+        turn() ++
+          [
+            {:note,
+             "Claude Code is idle and has not yet taken the prompt for a turn: it " <>
+               "withdraws the prompt, and the interrupt stops nothing"},
+            Flows.cancel(),
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
+            Flows.prompt("acp-prompt-2", "second"),
+            Flows.text_delta("Second."),
+            Flows.cancel(),
+            {:note,
+             "An aborted result that names no prompt (an older CLI) is the second " <>
+               "prompt's own"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript = ClaudeGolden.assert_golden(@area, "an_idle_withdrawal_owes_no_result", steps)
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => %{"stopReason" => "cancelled"}}
+             ] = prompt_responses(transcript)
+    end
+
+    test "a_late_withdrawal_after_the_prompts_own_result_owes_nothing" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:note, "The prompt was running: its own aborted result answers it"},
+            Flows.result_naming_prompt(-1, interrupted_result(%{"stop_reason" => nil})),
+            Flows.prompt("acp-prompt-2", "second"),
+            Flows.text_delta("Second."),
+            {:note, "A reply that contradicts that result owes no other turn"},
+            {:respond_control, "cancel_async_message", %{"cancelled" => true}},
+            Flows.cancel(),
+            {:note,
+             "An aborted result that names no prompt (an older CLI) is the second " <>
+               "prompt's own"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_late_withdrawal_after_the_prompts_own_result_owes_nothing",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => %{"stopReason" => "cancelled"}}
+             ] = prompt_responses(transcript)
+    end
+
+    test "a_repeated_cancel_adds_no_interrupt" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:note,
+             "Cancelled again before Claude Code answers the first cancel: nothing " <>
+               "more is written"},
+            Flows.cancel(),
+            {:respond_control, "cancel_async_message", %{"cancelled" => false}},
+            {:respond_control, "interrupt",
+             fn transcript -> %{"still_queued" => Flows.prompt_uuids(transcript)} end},
+            {:note, "The stopped turn has no origin and ends that turn only"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil})),
+            Flows.text_delta("Hello."),
+            Flows.cancel(),
+            {:note,
+             "The prompt runs and is cancelled again; its aborted result names no " <>
+               "prompt (an older CLI) and answers it"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript = ClaudeGolden.assert_golden(@area, "a_repeated_cancel_adds_no_interrupt", steps)
+
+      assert [%{"id" => "acp-prompt", "result" => result}] = prompt_responses(transcript)
+      assert result["stopReason"] == "cancelled"
+      assert get_in(result, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Hello."
+
+      interrupts =
+        transcript
+        |> ClaudeGolden.writes()
+        |> Enum.count(&match?(%{"request" => %{"subtype" => "interrupt"}}, &1))
+
+      assert interrupts == 2
+    end
+
     test "a_late_reply_does_not_answer_a_settled_prompt" do
       steps =
         autonomous_turn_then_prompt() ++
