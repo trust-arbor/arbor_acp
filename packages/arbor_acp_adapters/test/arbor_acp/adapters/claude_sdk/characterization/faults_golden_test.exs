@@ -15,15 +15,17 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       queue), preceded for a pending prompt by a `cancel_async_message` for
       that prompt's `uuid`, and answering every queued prompt of that
       session with `stopReason: "cancelled"` while leaving the *active*
-      prompt pending
-      until Claude Code's own `result` for the interrupted turn, which
-      answers it `cancelled` with that result's usage and `_meta` (the CLI
-      reports an interrupt as `error_during_execution` with a null or
-      `tool_use` stop reason, never `cancelled`); a prompt held for its
-      background subagents answered at once from the result it holds; a
-      cancelled prompt not waiting for subagents; the next prompt keeping
-      its own stop reason; and a cancel that names another session, one that
-      names none, and one with nothing open at all;
+      prompt pending until Claude Code's own `result` for the interrupted
+      turn, which answers it `cancelled` with that result's usage and
+      `_meta` (the CLI reports an interrupt as `error_during_execution`
+      with a null or `tool_use` stop reason, never `cancelled`); a prompt
+      held for its background subagents answered at once from the result it
+      holds, after which the aborted result of a turn Claude Code started
+      since does not answer the next prompt, and nothing is owed when no
+      such turn runs; a cancelled prompt not waiting for subagents; the
+      next prompt keeping its own stop reason; and a cancel that names
+      another session, one that names none, and one with nothing open at
+      all;
     * a `cancel_async_message` reply or interrupt receipt that does not
       withdraw the running prompt (`cancelled: false`, an error from a CLI
       without the request, a receipt that does not list it) leaving it to
@@ -97,6 +99,11 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
   letting `handle_result/2` run `note_stopped_result/2` on a result that
   `owed_interrupted_result?/2` claimed fails
   `a_result_that_pays_one_cancel_is_not_the_next_cancels_stopped_turn`.
+
+  Mutation check (2026-12-08, agy r3 finding 4 and Grok r3 Medium 2): in
+  `claude_sdk.ex`, owing a result whenever a held prompt is cancelled
+  (`cancel_pending_prompt/2` ignoring `turn_active?`) fails
+  `an_idle_cancel_of_a_held_prompt_owes_no_result`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `CLAUDE_GOLDEN=update mix test <this file>[:line]`; that run rewrites
@@ -288,6 +295,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
               "description" => "Explore"
             }),
             Flows.result(%{"stop_reason" => "end_turn", "result" => "held answer"}),
+            {:note, "Claude Code starts a turn of its own while the prompt waits"},
+            Flows.text_delta("The explorer reported. "),
             Flows.cancel(),
             Flows.prompt("acp-prompt-2", "second"),
             {:note,
@@ -311,6 +320,45 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
              ] = prompt_responses(transcript)
 
       assert second["stopReason"] == "end_turn"
+      assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
+    end
+
+    test "an_idle_cancel_of_a_held_prompt_owes_no_result" do
+      steps =
+        turn() ++
+          [
+            Flows.system("task_started", %{
+              "task_id" => "task-1",
+              "subagent_type" => "explorer",
+              "description" => "Explore"
+            }),
+            Flows.result(%{"stop_reason" => "end_turn", "result" => "held answer"}),
+            {:note,
+             "Claude Code runs no turn: the interrupt stops nothing, and no result " <>
+               "is owed"},
+            Flows.cancel(),
+            Flows.prompt("acp-prompt-2", "second"),
+            Flows.text_delta("Second."),
+            Flows.cancel(),
+            {:note,
+             "An aborted result that names no prompt (an older CLI) is the second " <>
+               "prompt's own"},
+            Flows.result(interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "an_idle_cancel_of_a_held_prompt_owes_no_result",
+          steps
+        )
+
+      assert [
+               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt-2", "result" => second}
+             ] = prompt_responses(transcript)
+
+      assert second["stopReason"] == "cancelled"
       assert get_in(second, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Second."
     end
 

@@ -292,6 +292,39 @@
     }
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{kind: :note, text: "Claude Code starts a turn of its own while the prompt waits"},
+    result: %{}
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "event" => %{
+          "delta" => %{"text" => "The explorer reported. ", "type" => "text_delta"},
+          "index" => 0,
+          "type" => "content_block_delta"
+        },
+        "type" => "stream_event"
+      }
+    },
+    result: %{
+      messages: [
+        %{
+          "jsonrpc" => "2.0",
+          "method" => "session/update",
+          "params" => %{
+            "sessionId" => "claude_sdk_<1>",
+            "update" => %{
+              "content" => %{"text" => "The explorer reported. ", "type" => "text"},
+              "sessionUpdate" => "agent_message_chunk"
+            }
+          }
+        }
+      ],
+      tag: :messages
+    }
+  },
+  %Arbor.ACP.Test.ClaudeGolden.Entry{
     step: %{
       kind: :outbound,
       message: %{
@@ -395,7 +428,7 @@
                 "claude_sdk" => %{
                   "resultSubtype" => "success",
                   "sessionId" => "00000001-0000-4000-8000-000000000001",
-                  "text" => "held answer"
+                  "text" => "held answerThe explorer reported. "
                 }
               },
               "quota" => %{

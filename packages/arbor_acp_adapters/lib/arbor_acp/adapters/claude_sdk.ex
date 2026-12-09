@@ -92,6 +92,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :pending_prompt_uuid,
     :cancelled_prompt_id,
     :interrupted_result_owed?,
+    :turn_active?,
     :active_prompt_session_id,
     :init_response,
     :bypass_allowed?,
@@ -178,9 +179,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # it ends that turn only (Mapper.owed_interrupted_result?/2). Set when
     # Claude Code withdrew the prompt from its queue or reports it still
     # queued (Mapper.withdraw_reply/5, Mapper.interrupt_receipt/5), or when a
-    # prompt that had its result already is cancelled
-    # (cancel_pending_prompt/2).
+    # prompt that had its result already is cancelled while Claude Code runs
+    # a turn (cancel_pending_prompt/2).
     interrupted_result_owed?: false,
+    # True from the first main-conversation output (a stream event, an
+    # assistant or user message without `parent_tool_use_id`) after a result
+    # until the next result: Claude Code is running a turn, and a result for
+    # it is to come.
+    turn_active?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
     # increments accumulated for the turn being answered.
@@ -2637,12 +2643,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     state = %{state | cancelled_prompt_id: id, background_subagents: MapSet.new()}
 
     if state.deferred_result do
-      # The prompt's own turn ended with the result it holds, so the turn the
-      # interrupt stops, if any, is one Claude Code started since: its
-      # aborted result must not answer the next prompt, even without an
-      # origin (Mapper.owed_interrupted_result?/2).
+      # The prompt's own turn ended with the result it holds, so a turn the
+      # interrupt stops is one Claude Code started since: its aborted result
+      # must not answer the next prompt, even without an origin
+      # (Mapper.owed_interrupted_result?/2). When no such turn is known to
+      # run, no result is owed: the interrupt may stop nothing, and a debt
+      # that no result pays would take the next cancelled prompt's own
+      # aborted result for it.
+      owed? = state.interrupted_result_owed? or state.turn_active?
       {messages, writes, state} = Mapper.settle_deferred_result(state)
-      {messages, writes, %{state | interrupted_result_owed?: true}}
+      {messages, writes, %{state | interrupted_result_owed?: owed?}}
     else
       {[], [], state}
     end

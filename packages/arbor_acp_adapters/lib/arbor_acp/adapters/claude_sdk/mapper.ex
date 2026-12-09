@@ -260,17 +260,17 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   end
 
   def reduce_message(%{"type" => "stream_event", "event" => event} = wrapper, state) do
-    state = maybe_set_session(state, wrapper)
+    state = state |> maybe_set_session(wrapper) |> note_turn_output(wrapper)
     handle_stream_event(event, state)
   end
 
   def reduce_message(%{"type" => "assistant", "message" => message} = wrapper, state) do
-    state = maybe_set_session(state, wrapper)
+    state = state |> maybe_set_session(wrapper) |> note_turn_output(wrapper)
     handle_assistant(message, SessionStore.message_grouping_id(wrapper), state)
   end
 
   def reduce_message(%{"type" => "user", "message" => message} = wrapper, state) do
-    state = maybe_set_session(state, wrapper)
+    state = state |> maybe_set_session(wrapper) |> note_turn_output(wrapper)
     handle_user(message, state)
   end
 
@@ -336,6 +336,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   end
 
   def reduce_message(_event, state), do: {[], [], state}
+
+  # Output of the main conversation (not a subagent's, which names the Task
+  # tool use in `parent_tool_use_id`) means that Claude Code runs a turn, and
+  # that a result will end it.
+  defp note_turn_output(state, %{"parent_tool_use_id" => parent}) when not is_nil(parent),
+    do: state
+
+  defp note_turn_output(state, _wrapper), do: Map.put(state, :turn_active?, true)
 
   @doc """
   Replays persisted Claude JSONL transcript entries as ACP session updates.
@@ -1154,6 +1162,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
     state =
       %{state | interrupted_result_owed?: false}
+      |> Map.put(:turn_active?, false)
       |> then(&if(owed?, do: &1, else: note_stopped_result(result, &1)))
       |> finalize_block()
       |> Map.put(
