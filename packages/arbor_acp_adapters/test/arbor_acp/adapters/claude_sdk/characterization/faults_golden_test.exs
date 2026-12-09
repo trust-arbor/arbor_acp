@@ -886,9 +886,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
         ClaudeGolden.assert_golden(@area, "a_replayed_transcript_is_no_running_turn", steps)
 
       assert [
-               %{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}},
+               %{"id" => "acp-prompt", "result" => first},
                %{"id" => "acp-prompt-2", "result" => %{"stopReason" => "cancelled"}}
              ] = prompt_responses(transcript)
+
+      assert first["stopReason"] == "cancelled"
+
+      assert get_in(first, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "held answer",
+             "the replayed history must not add to the held prompt's text"
     end
 
     test "an_idle_withdrawal_owes_no_result" do
@@ -975,6 +980,72 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.FaultsGoldenTest do
       assert [%{"id" => "acp-prompt", "result" => result}] = prompt_responses(transcript)
       assert result["stopReason"] == "cancelled"
       assert get_in(result, ["_meta", "ex_mcp", "claude_sdk", "text"]) == "Hello."
+
+      interrupts =
+        transcript
+        |> ClaudeGolden.writes()
+        |> Enum.count(&match?(%{"request" => %{"subtype" => "interrupt"}}, &1))
+
+      assert interrupts == 2
+    end
+
+    test "a_repeated_cancel_answers_a_queued_prompt_without_a_write" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:note, "A second prompt waits in the adapter behind the first"},
+            Flows.prompt("acp-prompt-2", "second"),
+            {:note,
+             "Cancelled again before Claude Code answers: the waiting prompt is " <>
+               "answered, and nothing is written"},
+            Flows.cancel()
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_repeated_cancel_answers_a_queued_prompt_without_a_write",
+          steps
+        )
+
+      assert %{tag: :messages, messages: [%{"id" => "acp-prompt-2", "result" => result}]} =
+               ClaudeGolden.last_result(transcript)
+
+      assert result["stopReason"] == "cancelled"
+    end
+
+    test "a_cancel_after_the_stopped_turn_ended_interrupts_the_prompt" do
+      steps =
+        autonomous_turn_then_prompt() ++
+          [
+            Flows.cancel(),
+            {:note, "Claude Code did not withdraw the prompt"},
+            {:respond_control, "cancel_async_message", %{"cancelled" => false}},
+            {:note,
+             "The stopped turn ends before the interrupt's reply is read, and Claude " <>
+               "Code starts the prompt"},
+            Flows.result(
+              interrupted_result(%{
+                "stop_reason" => nil,
+                "origin" => %{"kind" => "task-notification"}
+              })
+            ),
+            Flows.text_delta("Hello."),
+            {:note, "A cancel now must interrupt the prompt's own turn"},
+            Flows.cancel(),
+            Flows.result_naming_prompt(-1, interrupted_result(%{"stop_reason" => nil}))
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_cancel_after_the_stopped_turn_ended_interrupts_the_prompt",
+          steps
+        )
+
+      assert [%{"id" => "acp-prompt", "result" => %{"stopReason" => "cancelled"}}] =
+               prompt_responses(transcript)
 
       interrupts =
         transcript

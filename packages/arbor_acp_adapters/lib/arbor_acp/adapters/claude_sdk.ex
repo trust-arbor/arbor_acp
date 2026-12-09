@@ -183,10 +183,11 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # a turn (cancel_pending_prompt/2). Kept while the same Claude process
     # lives (forget_process_turn/1).
     interrupted_result_owed?: false,
-    # True from the first main-conversation output (a stream event, an
-    # assistant or user message without `parent_tool_use_id`) after a result
-    # until the next result: Claude Code is running a turn, and a result for
-    # it is to come. Kept per Claude process.
+    # True from a turn's `system/init` or first main-conversation output (a
+    # stream event, an assistant or user message without
+    # `parent_tool_use_id`) after a result until the next result: Claude Code
+    # is running a turn, and a result for it is to come. Kept per Claude
+    # process; a replayed transcript does not change it.
     turn_active?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
@@ -1307,6 +1308,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     case {settled_messages ++ cancelled_messages, data} do
       {[], []} -> {:ok, :skip, state}
       {[], data} -> {:ok, data, state}
+      {messages, []} -> {:messages, messages, state}
       {messages, data} -> {:messages_and_write, messages, data, state}
     end
   end
@@ -2683,10 +2685,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   # interrupt so that the interrupt cannot let the queue hand it to a turn
   # first. A queued prompt that the settle before started goes after both.
   #
-  # A repeated cancel of a prompt whose cancel Claude Code has not answered
-  # yet adds nothing: Claude Code takes both requests at once, so a second
-  # interrupt stops no other turn, and its reply would owe that turn's
-  # result again after the first reply's debt is paid.
+  # A repeated cancel adds no withdrawal or interrupt while the first
+  # interrupt is unanswered and the turn it stops has not ended: Claude Code
+  # takes both requests at once, so a second interrupt stops no other turn,
+  # and its reply would owe that turn's result again after the first
+  # reply's debt is paid. Once that turn's result is in, the prompt itself
+  # may be running, and a cancel interrupts it.
   defp cancel_writes(writes, state) do
     if cancel_in_flight?(state) do
       {writes, state}
@@ -2713,7 +2717,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
        )
        when not is_nil(id) and is_binary(uuid) do
     Enum.any?(state.pending_controls, fn {_request_id, control} ->
-      match?({kind, ^id, ^uuid, _seen?} when kind in [:interrupt, :withdraw], control)
+      match?({:interrupt, ^id, ^uuid, false}, control)
     end)
   end
 

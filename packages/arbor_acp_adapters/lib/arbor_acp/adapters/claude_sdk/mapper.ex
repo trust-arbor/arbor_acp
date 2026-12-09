@@ -345,6 +345,21 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
   defp note_turn_output(state, _wrapper), do: Map.put(state, :turn_active?, true)
 
+  # The state of the turn Claude Code runs now, which a replay of history
+  # leaves as it was (replay_messages/2).
+  @live_turn_fields [
+    :turn_active?,
+    :interrupted_result_owed?,
+    :text_acc,
+    :thinking_acc,
+    :thinking_blocks,
+    :current_block_type,
+    :current_assistant_text_streamed?,
+    :stream_message_id,
+    :tool_calls,
+    :background_subagents
+  ]
+
   @doc """
   Replays persisted Claude JSONL transcript entries as ACP session updates.
   """
@@ -358,8 +373,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
       end)
 
     # History is no live turn: a transcript has no results, and its messages
-    # must not say that Claude Code runs a turn or end a cancel's debt.
-    {messages, Map.merge(replayed, Map.take(state, [:turn_active?, :interrupted_result_owed?]))}
+    # must not say that Claude Code runs a turn, end a cancel's debt, or add
+    # to the text and tool calls of a prompt still pending (an unmanaged
+    # `session/load` keeps it).
+    {messages, Map.merge(replayed, Map.take(state, @live_turn_fields))}
   end
 
   @doc """
@@ -553,7 +570,9 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # behind a turn Claude Code started on its own, and will never run it.
   # That turn is the one the interrupt stops, so its aborted result is owed
   # (owed_interrupted_result?/2) unless it came in before this reply
-  # (`result_seen?`), whether or not the prompt is still pending: Claude
+  # (`result_seen?`) or no turn runs (owe_running_turn/2: Claude Code was
+  # idle and had not yet taken the prompt), whether or not the prompt is
+  # still pending: Claude
   # Code outlives a `session/close` that answered it in an unmanaged
   # connection. No result will answer the prompt, so if it is still the
   # pending one, by its id and its uuid (a client may reuse the id of a
@@ -605,7 +624,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   # just then): it still runs after that turn, and its own result answers
   # it `cancelled`. The turn the interrupt stopped was not its, so that
   # turn's aborted result is owed (owed_interrupted_result?/2) unless it
-  # came in before this receipt (`result_seen?`). That is a fact about the
+  # came in before this receipt (`result_seen?`) or no turn runs
+  # (owe_running_turn/2). That is a fact about the
   # turn, so the receipt does not look at the prompt pending now, which may
   # be another one with the same id. A prompt not listed was running, and
   # the interrupted result names it. Older CLIs answer with no list.
