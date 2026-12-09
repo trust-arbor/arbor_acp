@@ -165,6 +165,16 @@ defmodule Arbor.ACP.CompatTest do
       """
 
       assert {:error, :no_catalog_agents_found} = ACPCompat.parse_catalog(fenced_bullet_only)
+
+      code_span = """
+      ```acp``` is the command line.
+
+      | Agent | Command |
+      | - | - |
+      | After Span | `after acp` |
+      """
+
+      assert {:ok, ["After Span"]} = ACPCompat.parse_catalog(code_span)
     end
 
     test "ends a table where the next agent table starts" do

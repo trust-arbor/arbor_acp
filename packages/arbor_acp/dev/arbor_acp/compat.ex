@@ -79,12 +79,14 @@ defmodule Arbor.ACP.Compat do
 
   # Tables and bullets inside a fenced code block are examples, not agents. A
   # fence that is never closed runs to the end of the page, as in CommonMark.
+  # As there, the info string of a backtick fence holds no backtick, so a line
+  # that starts with a code span such as ```` ```acp``` ```` opens no fence.
   defp drop_fenced_code([], _fence, acc), do: Enum.reverse(acc)
 
   defp drop_fenced_code([line | rest], nil, acc) do
-    case Regex.run(~r/^ {0,3}(`{3,}|~{3,})/, line, capture: :all_but_first) do
-      [fence] -> drop_fenced_code(rest, fence, acc)
+    case Regex.run(~r/^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))/, line, capture: :all_but_first) do
       nil -> drop_fenced_code(rest, nil, [line | acc])
+      captures -> drop_fenced_code(rest, Enum.find(captures, &(&1 != "")), acc)
     end
   end
 
