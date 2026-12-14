@@ -2839,7 +2839,7 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   # Sends the read-only `get_state` whose reply confirms a handled turn
   # (PromptFlow.handled_confirmed?/2). If it cannot be sent, the turn ends now.
-  defp confirm_handled(field, state) do
+  defp confirm_handled(field, state) when field in [:pending_prompt, :aborted_turn] do
     {id, request, state} = rpc(state, RPC.method(:get_state))
     state = Map.update!(state, field, &Map.put(&1, :handled_probe, id))
     data = RPC.line(request)
