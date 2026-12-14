@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.0-rc.8 — 2026-12-14
+
+- Require ArborACP `~> 1.0.0-rc.8` for consistent prompt cancellation. The compatibility checks track claude-agent-acp `b3b0d79`, codex-acp `accc676`, pi-acp `0f7cafc` and ZCode `82a618d`. The live checks below used the versions listed there.
+
 - Fix: Claude: a prompt cancelled with `session/cancel` is answered with the `cancelled` stop reason, which ACP v1 now requires, and keeps the usage and `_meta` of Claude Code's result for the interrupted turn. Claude Code reports an interrupt as an ordinary result, so the prompt was answered `refusal`, or `end_turn` after a tool round. A prompt held for its background subagents could also wait after the cancel for a result that never came.
 - Fix: Claude: a turn that Claude Code starts on its own (when a background task finishes, or for a peer, coordinator or observer message) no longer answers the client's waiting prompt. Before, the client got that turn's stop reason, text and usage as its prompt's answer, and the prompt's real reply streamed after it. The turn's updates still stream, it ends with a `session_info_update` whose status is `autonomous_turn_ended`, and the prompt is answered by its own result. Each user message the adapter writes now carries a `uuid` for this. A Claude Code that does not report `origin` on results answers the prompt as before.
 - Claude: `session/cancel` now withdraws the cancelled prompt from Claude Code's queue, as claude-agent-acp's v1 cancel does: it writes a `cancel_async_message` for that prompt's `uuid`, then a plain `interrupt`. A prompt still waiting behind a turn that Claude Code started on its own is answered `cancelled` without being run once Claude Code confirms that it withdrew it, and the next queued prompt starts. Only that prompt is withdrawn: background-task notifications waiting in Claude Code's queue survive a cancel, and Claude Code still runs them. The interrupt still stops the turn that is running, including one Claude Code started on its own. A Claude Code without `cancel_async_message` rejects the request and still runs such a prompt, which is then answered `cancelled` by its own result.
