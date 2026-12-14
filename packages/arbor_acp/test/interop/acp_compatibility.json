@@ -74,7 +74,7 @@
       },
       {
         "id": "antigravity-acp",
-        "version": "1.5.2"
+        "version": "1.5.29"
       },
       {
         "id": "auggie",
@@ -90,7 +90,7 @@
       },
       {
         "id": "claude-acp",
-        "version": "0.115.1"
+        "version": "0.117.1"
       },
       {
         "id": "cline",
@@ -98,11 +98,11 @@
       },
       {
         "id": "codebuddy-code",
-        "version": "2.190.0"
+        "version": "2.191.1"
       },
       {
         "id": "codex-acp",
-        "version": "2.13.0"
+        "version": "2.14.1"
       },
       {
         "id": "cortex-code",
@@ -118,7 +118,7 @@
       },
       {
         "id": "cursor",
-        "version": "2026.12.04"
+        "version": "2026.12.10"
       },
       {
         "id": "deepagents",
@@ -126,7 +126,7 @@
       },
       {
         "id": "devin",
-        "version": "3000.16.16"
+        "version": "3000.17.16"
       },
       {
         "id": "dimcode",
@@ -134,11 +134,11 @@
       },
       {
         "id": "dirac",
-        "version": "0.6.4"
+        "version": "0.6.7"
       },
       {
         "id": "factory-droid",
-        "version": "1.29.0"
+        "version": "1.33.0"
       },
       {
         "id": "fast-agent",
@@ -146,27 +146,27 @@
       },
       {
         "id": "gemini",
-        "version": "0.72.1"
+        "version": "0.73.0"
       },
       {
         "id": "github-copilot-cli",
-        "version": "1.0.123"
+        "version": "1.0.125"
       },
       {
         "id": "gitlab-duo",
-        "version": "10.8.0"
+        "version": "10.9.0"
       },
       {
         "id": "glm-acp-agent",
-        "version": "1.19.0"
+        "version": "1.21.0"
       },
       {
         "id": "goose",
-        "version": "1.62.0"
+        "version": "1.63.0"
       },
       {
         "id": "grok-build",
-        "version": "1.0.108"
+        "version": "1.0.112"
       },
       {
         "id": "harn",
@@ -174,7 +174,7 @@
       },
       {
         "id": "junie",
-        "version": "4231.4.0"
+        "version": "4289.3.0"
       },
       {
         "id": "kilo",
@@ -182,7 +182,7 @@
       },
       {
         "id": "kimchi",
-        "version": "1.50.0"
+        "version": "1.59.0"
       },
       {
         "id": "kimi",
@@ -190,15 +190,15 @@
       },
       {
         "id": "kimi-code",
-        "version": "2.9.1"
+        "version": "2.10.0"
       },
       {
         "id": "kiro",
-        "version": "3.10.0"
+        "version": "3.10.2"
       },
       {
         "id": "minimax-code",
-        "version": "0.8.5"
+        "version": "0.8.8"
       },
       {
         "id": "minion-code",
@@ -214,19 +214,19 @@
       },
       {
         "id": "nova",
-        "version": "1.1.70"
+        "version": "1.1.71"
       },
       {
         "id": "opencode",
-        "version": "2.4.6"
+        "version": "2.5.1"
       },
       {
         "id": "opencode-v2",
-        "version": "2.4.6"
+        "version": "2.5.1"
       },
       {
         "id": "pi-acp",
-        "version": "0.0.35"
+        "version": "0.0.36"
       },
       {
         "id": "poolside",
@@ -234,15 +234,15 @@
       },
       {
         "id": "qoder",
-        "version": "1.1.108"
+        "version": "1.1.111"
       },
       {
         "id": "qwen-code",
-        "version": "0.29.7"
+        "version": "0.29.10"
       },
       {
         "id": "sigit",
-        "version": "1.7.11"
+        "version": "1.7.12"
       },
       {
         "id": "stakpak",
@@ -260,21 +260,21 @@
       "adapter": "Arbor.ACP.Adapters.ClaudeSDK",
       "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
       "branch": "main",
-      "commit": "c94ba9e31134568551781f197c2348e887fd397c"
+      "commit": "b3b0d791ba248cd53052c4a07599e0eaa125ee16"
     },
     {
       "id": "codex-acp",
       "adapter": "Arbor.ACP.Adapters.Codex",
       "repository": "https://github.com/agentclientprotocol/codex-acp",
       "branch": "main",
-      "commit": "f2d3d6578833c1aa00d3166e21a6e734e5602b74"
+      "commit": "accc6769351a4c65517be354c8a53a75167cefc8"
     },
     {
       "id": "pi-acp",
       "adapter": "Arbor.ACP.Adapters.Pi",
       "repository": "https://github.com/svkozak/pi-acp",
       "branch": "main",
-      "commit": "c3ffead057f57cbdcd3b0572cde38e4ce432a740"
+      "commit": "0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1"
     },
     {
       "id": "zcode",
