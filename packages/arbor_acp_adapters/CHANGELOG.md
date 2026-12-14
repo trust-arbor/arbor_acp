@@ -4,7 +4,7 @@
 
 ## 1.0.0-rc.8 — 2026-12-14
 
-- Require ArborACP `~> 1.0.0-rc.8` for consistent prompt cancellation. The compatibility checks track claude-agent-acp `b3b0d79`, codex-acp `accc676`, pi-acp `0f7cafc` and ZCode `82a618d`. The live checks below used the versions listed there.
+- Require ArborACP `~> 1.0.0-rc.8` for consistent prompt cancellation. The compatibility checks track claude-agent-acp `070be76`, codex-acp `0c12741`, pi-acp `4814081` and ZCode `82a618d`. These revisions identify the upstream comparison points. The live checks below used the versions listed there.
 
 - Fix: Claude: a prompt cancelled with `session/cancel` is answered with the `cancelled` stop reason, which ACP v1 now requires, and keeps the usage and `_meta` of Claude Code's result for the interrupted turn. Claude Code reports an interrupt as an ordinary result, so the prompt was answered `refusal`, or `end_turn` after a tool round. A prompt held for its background subagents could also wait after the cancel for a result that never came.
 - Fix: Claude: a turn that Claude Code starts on its own (when a background task finishes, or for a peer, coordinator or observer message) no longer answers the client's waiting prompt. Before, the client got that turn's stop reason, text and usage as its prompt's answer, and the prompt's real reply streamed after it. The turn's updates still stream, it ends with a `session_info_update` whose status is `autonomous_turn_ended`, and the prompt is answered by its own result. Each user message the adapter writes now carries a `uuid` for this. A Claude Code that does not report `origin` on results answers the prompt as before.

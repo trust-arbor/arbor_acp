@@ -65,10 +65,6 @@
     "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "agents": [
       {
-        "id": "agoragentic-acp",
-        "version": "1.3.0"
-      },
-      {
         "id": "amp-acp",
         "version": "0.13.0"
       },
@@ -102,7 +98,7 @@
       },
       {
         "id": "codex-acp",
-        "version": "2.14.1"
+        "version": "2.15.0"
       },
       {
         "id": "cortex-code",
@@ -154,7 +150,7 @@
       },
       {
         "id": "gitlab-duo",
-        "version": "10.9.0"
+        "version": "10.10.0"
       },
       {
         "id": "glm-acp-agent",
@@ -238,7 +234,7 @@
       },
       {
         "id": "qwen-code",
-        "version": "0.29.10"
+        "version": "0.30.0"
       },
       {
         "id": "sigit",
@@ -260,21 +256,21 @@
       "adapter": "Arbor.ACP.Adapters.ClaudeSDK",
       "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
       "branch": "main",
-      "commit": "b3b0d791ba248cd53052c4a07599e0eaa125ee16"
+      "commit": "070be765caac5ae9ef87dc56781787704ab458e9"
     },
     {
       "id": "codex-acp",
       "adapter": "Arbor.ACP.Adapters.Codex",
       "repository": "https://github.com/agentclientprotocol/codex-acp",
       "branch": "main",
-      "commit": "accc6769351a4c65517be354c8a53a75167cefc8"
+      "commit": "0c127414285a873f11a606674ab594916c1e9ea1"
     },
     {
       "id": "pi-acp",
       "adapter": "Arbor.ACP.Adapters.Pi",
       "repository": "https://github.com/svkozak/pi-acp",
       "branch": "main",
-      "commit": "0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1"
+      "commit": "4814081038edbdc1b5076a6c4069d4a34d3ab62e"
     },
     {
       "id": "zcode",
