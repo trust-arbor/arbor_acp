@@ -44,6 +44,16 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.SessionUpdatesGoldenTest do
       subagent drains;
     * the standalone `tool_progress`, `tool_use_summary` and
       `rate_limit_event` updates, and the message types that are skipped;
+    * turns Claude Code starts on its own: every prompt written with a
+      fresh `uuid`; a result whose `origin.kind` is `task-notification`,
+      `peer`, `coordinator`, `observer` or `observer-activity` and that does
+      not name the pending prompt's uuid ending only that turn (its streamed
+      chunks reach the client, it reports context usage and an
+      `autonomous_turn_ended` status, and its text and spend stay out of the
+      prompt's answer); a result naming the prompt in `user_message_uuids`
+      or an older CLI's `user_message_uuid` answering it whatever its
+      origin; other and unknown origins answering it (fail open); and a
+      prompt held for its subagents settling at the autonomous follow-up;
     * the `messageId` chunk updates carry: streamed chunks tagged with the
       id of the `message_start` that opened the message (and re-tagged by a
       second one), no id when no `message_start` arrived or it carried none,
@@ -69,6 +79,19 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.SessionUpdatesGoldenTest do
   `the_next_turn_does_not_inherit_the_previous_message_start_id`; stamping a
   message id on `result_text_chunk/3` fails
   `the_result_fallback_chunk_carries_no_message_id`.
+
+  Mutation check (2026-12-08): in `claude_sdk/mapper.ex`, treating no result
+  as autonomous fails `an_autonomous_result_does_not_answer_the_waiting_prompt`,
+  `every_autonomous_origin_leaves_the_prompt_waiting` and
+  `an_autonomous_result_with_no_prompt_pending_only_updates`; treating every
+  origin kind as autonomous fails `other_origins_answer_the_prompt`; ignoring
+  the uuids a result names fails
+  `a_result_naming_the_prompt_answers_it_whatever_its_origin` and
+  `an_older_cli_names_the_prompt_in_user_message_uuid`; counting the
+  autonomous turn's spend or keeping its text fails
+  `an_autonomous_result_does_not_answer_the_waiting_prompt`; and routing a
+  held prompt's follow-up as autonomous fails
+  `a_held_prompt_settles_at_its_follow_up_result`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `CLAUDE_GOLDEN=update mix test <this file>[:line]`; that run rewrites
@@ -1064,6 +1087,204 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.SessionUpdatesGoldenTest do
     end
   end
 
+  describe "autonomous turns" do
+    test "every_prompt_carries_a_fresh_uuid" do
+      steps =
+        turn() ++
+          [
+            Flows.prompt("acp-prompt-2", "again"),
+            {:note, "The queued prompt keeps its own uuid when the result starts it"},
+            Flows.result()
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(@area, "every_prompt_carries_a_fresh_uuid", steps)
+
+      assert ["<prompt-uuid-1>", "<prompt-uuid-2>"] = Flows.prompt_uuids(transcript)
+    end
+
+    test "an_autonomous_result_does_not_answer_the_waiting_prompt" do
+      steps =
+        [
+          Flows.session_new(),
+          {:note, "A background task ended and Claude Code started a turn on its own"},
+          Flows.message_start("msg_autonomous"),
+          Flows.text_delta("The build finished. "),
+          Flows.prompt("acp-prompt", "hi"),
+          {:note, "The prompt waits in Claude Code's queue; the autonomous turn goes on"},
+          Flows.text_delta("All tests pass."),
+          Flows.result(%{
+            "origin" => %{"kind" => "task-notification"},
+            "modelUsage" => model_usage(100, 50)
+          }),
+          {:note, "The prompt is still pending: the next prompt is queued, not written"},
+          Flows.prompt("acp-prompt-2", "later"),
+          {:note, "Claude Code runs the prompt next and names it in its result"},
+          Flows.message_start("msg_answer"),
+          Flows.text_delta("Hello."),
+          Flows.result_naming_prompt(0, %{"modelUsage" => model_usage(130, 60)})
+        ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "an_autonomous_result_does_not_answer_the_waiting_prompt",
+          steps
+        )
+
+      assert [response] = prompt_responses(transcript)
+      assert response["id"] == "acp-prompt"
+      assert response["result"]["stopReason"] == "end_turn"
+      assert get_in(response, ["result", "_meta", "ex_mcp", "claude_sdk", "text"]) == "Hello."
+
+      assert [%{"model" => "sonnet", "token_count" => %{"inputTokens" => 30}}] =
+               quota(response)["model_usage"]
+
+      chunks =
+        for %{"params" => %{"update" => %{"sessionUpdate" => "agent_message_chunk"} = update}} <-
+              ClaudeGolden.updates(transcript),
+            do: update["content"]["text"]
+
+      assert chunks == ["The build finished. ", "All tests pass.", "Hello."]
+    end
+
+    test "a_result_naming_the_prompt_answers_it_whatever_its_origin" do
+      steps =
+        [
+          Flows.session_new(),
+          Flows.text_delta("Checking the build. "),
+          Flows.prompt("acp-prompt", "hi"),
+          {:note, "Claude Code folded the prompt into its own turn between tool rounds"},
+          Flows.text_delta("Hello."),
+          Flows.result_naming_prompt(0, %{"origin" => %{"kind" => "task-notification"}})
+        ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "a_result_naming_the_prompt_answers_it_whatever_its_origin",
+          steps
+        )
+
+      assert ["end_turn"] = stop_reasons(transcript)
+    end
+
+    test "an_older_cli_names_the_prompt_in_user_message_uuid" do
+      steps =
+        turn() ++
+          [
+            Flows.result_with(fn transcript ->
+              [uuid] = Flows.prompt_uuids(transcript)
+              %{"origin" => %{"kind" => "peer"}, "user_message_uuid" => uuid}
+            end)
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "an_older_cli_names_the_prompt_in_user_message_uuid",
+          steps
+        )
+
+      assert ["end_turn"] = stop_reasons(transcript)
+    end
+
+    test "every_autonomous_origin_leaves_the_prompt_waiting" do
+      origins = ~w(task-notification peer coordinator observer observer-activity)
+
+      steps =
+        turn() ++
+          Enum.map(origins, &Flows.result(%{"origin" => %{"kind" => &1}})) ++
+          [Flows.result_naming_prompt()]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "every_autonomous_origin_leaves_the_prompt_waiting",
+          steps
+        )
+
+      assert [response] = prompt_responses(transcript)
+      assert response == List.last(ClaudeGolden.messages(transcript))
+    end
+
+    test "other_origins_answer_the_prompt" do
+      steps =
+        Enum.flat_map(
+          [nil, "human", "channel", "auto-continuation", "a-future-kind"],
+          fn kind ->
+            origin = if kind, do: %{"origin" => %{"kind" => kind}}, else: %{}
+            [Flows.prompt("acp-prompt-#{kind || "none"}", "hi"), Flows.result(origin)]
+          end
+        )
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "other_origins_answer_the_prompt",
+          [Flows.session_new() | steps]
+        )
+
+      assert length(prompt_responses(transcript)) == 5
+    end
+
+    test "an_autonomous_result_with_no_prompt_pending_only_updates" do
+      steps = [
+        Flows.session_new(),
+        Flows.text_delta("The build finished."),
+        Flows.result(%{"origin" => %{"kind" => "task-notification"}})
+      ]
+
+      transcript =
+        ClaudeGolden.assert_golden(
+          @area,
+          "an_autonomous_result_with_no_prompt_pending_only_updates",
+          steps
+        )
+
+      assert prompt_responses(transcript) == []
+
+      assert %{
+               "_meta" => %{"ex_mcp" => %{"claude_sdk" => %{"status" => "autonomous_turn_ended"}}}
+             } =
+               last_update(transcript)
+    end
+
+    test "a_held_prompt_settles_at_its_follow_up_result" do
+      steps =
+        turn() ++
+          [
+            Flows.system("task_started", %{
+              "task_id" => "task-1",
+              "subagent_type" => "explorer",
+              "description" => "Explore"
+            }),
+            Flows.result_naming_prompt(0, %{
+              "result" => "Started an explorer.",
+              "modelUsage" => model_usage(100, 50)
+            }),
+            Flows.system("task_notification", %{"task_id" => "task-1", "status" => "completed"}),
+            {:note,
+             "Claude Code's follow-up to the notification is autonomous, but the prompt " <>
+               "already has its result and only waited for the subagent, so the follow-up " <>
+               "settles it and its spend counts for the prompt"},
+            Flows.result(%{
+              "origin" => %{"kind" => "task-notification"},
+              "modelUsage" => model_usage(130, 60)
+            })
+          ]
+
+      transcript =
+        ClaudeGolden.assert_golden(@area, "a_held_prompt_settles_at_its_follow_up_result", steps)
+
+      assert [response] = prompt_responses(transcript)
+      assert response["result"]["stopReason"] == "end_turn"
+
+      assert [%{"model" => "sonnet", "token_count" => %{"inputTokens" => 130}}] =
+               quota(response)["model_usage"]
+    end
+  end
+
   describe "standalone updates" do
     test "tool_progress_updates_the_call" do
       steps =
@@ -1155,6 +1376,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.SessionUpdatesGoldenTest do
   end
 
   defp quota(response), do: get_in(response, ["result", "_meta", "quota"])
+
+  # A `result.modelUsage` reading: Claude's running total for the process.
+  defp model_usage(input, output),
+    do: %{"sonnet" => %{"inputTokens" => input, "outputTokens" => output}}
 
   defp model_quota_inputs(transcript) do
     transcript

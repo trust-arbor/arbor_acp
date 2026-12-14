@@ -20,7 +20,7 @@
       message: %{
         "id" => 1,
         "method" => "session/set_mode",
-        "params" => %{"modeId" => "high", "sessionId" => "pi-session"}
+        "params" => %{"modeId" => "high", "sessionId" => nil}
       }
     },
     result: %{error: ":no_active_pi_session", tag: :error}
@@ -31,7 +31,7 @@
       message: %{
         "id" => 2,
         "method" => "session/set_model",
-        "params" => %{"modelId" => "openai/gpt-5.1", "sessionId" => "pi-session"}
+        "params" => %{"modelId" => "openai/gpt-5.1", "sessionId" => nil}
       }
     },
     result: %{error: ":no_active_pi_session", tag: :error}
@@ -42,7 +42,7 @@
       message: %{
         "id" => 3,
         "method" => "session/set_config_option",
-        "params" => %{"configId" => "auto_retry", "sessionId" => "pi-session", "value" => true}
+        "params" => %{"configId" => "auto_retry", "sessionId" => nil, "value" => true}
       }
     },
     result: %{error: ":no_active_pi_session", tag: :error}
@@ -53,11 +53,7 @@
       message: %{
         "id" => 4,
         "method" => "session/set_config_option",
-        "params" => %{
-          "configId" => "thought_level",
-          "sessionId" => "pi-session",
-          "value" => "low"
-        }
+        "params" => %{"configId" => "thought_level", "sessionId" => nil, "value" => "low"}
       }
     },
     result: %{error: ":no_active_pi_session", tag: :error}
@@ -68,11 +64,7 @@
       message: %{
         "id" => 5,
         "method" => "session/set_config_option",
-        "params" => %{
-          "configId" => "steering_mode",
-          "sessionId" => "pi-session",
-          "value" => "all"
-        }
+        "params" => %{"configId" => "steering_mode", "sessionId" => nil, "value" => "all"}
       }
     },
     result: %{error: ":no_active_pi_session", tag: :error}
@@ -83,7 +75,7 @@
       message: %{
         "id" => 6,
         "method" => "session/set_config_option",
-        "params" => %{"configId" => "model", "sessionId" => "pi-session", "value" => "nope"}
+        "params" => %{"configId" => "model", "sessionId" => nil, "value" => "nope"}
       }
     },
     result: %{error: "Unknown modelId: nope", tag: :error}

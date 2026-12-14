@@ -525,6 +525,50 @@ defmodule Arbor.ACP.Adapters.Pi.RpcGoldenTest do
                |> Enum.drop(1)
     end
 
+    test "refused_prompt_keeps_the_provider_message_and_asks_for_login_only_for_credentials" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "quota"),
+            {:respond_error, "prompt", "403 Forbidden: quota exceeded"},
+            Flows.prompt(3, "key"),
+            {:respond_error, "prompt", "No API key found for anthropic."},
+            Flows.prompt(4, "json"),
+            {:respond_error, "prompt",
+             ~s(429 {"error":{"message":"slow down"},"headers":{"authorization":"secret"}})},
+            Flows.prompt(5, "permission"),
+            {:respond_error, "prompt", "Permission denied"}
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "refused_prompt_keeps_the_provider_message_and_asks_for_login_only_for_credentials",
+          steps
+        )
+
+      assert [
+               %{"id" => 2, "error" => %{"code" => -32_603} = quota},
+               %{
+                 "id" => 3,
+                 "error" => %{
+                   "code" => -32_000,
+                   "message" => "No API key found for anthropic.",
+                   "data" => %{"authMethods" => [%{"id" => "pi_terminal_login"}]}
+                 }
+               },
+               %{"id" => 4, "error" => %{"code" => -32_603, "message" => "429: slow down"}},
+               %{"id" => 5, "error" => %{"code" => -32_603, "message" => "Permission denied"}}
+             ] =
+               transcript
+               |> PiGolden.messages()
+               |> Enum.filter(&Map.has_key?(&1, "id"))
+               |> Enum.drop(1)
+
+      assert quota == %{"code" => -32_603, "message" => "403 Forbidden: quota exceeded"}
+      refute inspect(PiGolden.messages(transcript)) =~ "secret"
+    end
+
     test "session_cancel_writes_an_id_less_abort_notification" do
       steps =
         Flows.open_session(1) ++

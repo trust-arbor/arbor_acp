@@ -640,6 +640,27 @@ defmodule Arbor.ACP.Adapters.Pi.StreamEventsGoldenTest do
                |> Enum.map(& &1["content"]["text"])
     end
 
+    test "a_failed_auto_compaction_reports_no_finish" do
+      steps =
+        active_prompt() ++
+          [
+            {:inbound, %{"type" => "auto_compaction_start", "reason" => "threshold"}},
+            {:inbound,
+             %{"type" => "auto_compaction_end", "aborted" => false, "errorMessage" => "too large"}},
+            {:inbound, %{"type" => "auto_compaction_start", "reason" => "threshold"}},
+            {:inbound, %{"type" => "auto_compaction_end", "aborted" => true, "result" => nil}}
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "a_failed_auto_compaction_reports_no_finish", steps)
+
+      assert ["Context nearing limit, compacting.", "Context nearing limit, compacting."] =
+               transcript
+               |> updates()
+               |> Enum.filter(&(&1["sessionUpdate"] == "agent_message_chunk"))
+               |> Enum.map(& &1["content"]["text"])
+    end
+
     test "lifecycle_and_unknown_events_are_skipped" do
       steps =
         active_prompt() ++

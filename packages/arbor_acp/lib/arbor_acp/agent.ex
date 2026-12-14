@@ -275,7 +275,8 @@ defmodule Arbor.ACP.Agent do
   Completes a pending `session/prompt` request.
 
   `result_or_stop_reason` may be a stop reason string or a response map
-  containing `"stopReason"`.
+  containing `"stopReason"`. If the client has cancelled the prompt, it is
+  answered with `"cancelled"` whatever stop reason is given.
   """
   @spec finish_prompt(
           GenServer.server(),
@@ -1467,6 +1468,9 @@ defmodule Arbor.ACP.Agent do
       nil ->
         state
 
+      %{cancelled?: true} ->
+        finish_cancelled_prompt(prompt_id, state)
+
       %{request_id: id} ->
         state
         |> cleanup_prompt(prompt_id)
@@ -1480,7 +1484,7 @@ defmodule Arbor.ACP.Agent do
     do: finish_cancel(prompt_id, result, state)
 
   defp handle_cancel_result(prompt_id, {:error, _reason}, state),
-    do: finish_cancel(prompt_id, "cancelled", state)
+    do: finish_cancelled_prompt(prompt_id, state)
 
   defp handle_generic_result(id, {:reply, result}, state) do
     send_without_reply(Protocol.encode_response(result || %{}, id), state)
@@ -1508,7 +1512,10 @@ defmodule Arbor.ACP.Agent do
       nil ->
         {:error, :unknown_prompt, state}
 
-      %{request_id: id} ->
+      %{request_id: id} = prompt ->
+        result =
+          if Map.get(prompt, :cancelled?, false), do: cancelled_result(result), else: result
+
         msg = Protocol.encode_prompt_response(id, result)
 
         case do_send(msg, state) do
@@ -1518,6 +1525,30 @@ defmodule Arbor.ACP.Agent do
     end
   end
 
+  # ACP v1 requires a prompt the client cancelled to be answered with the
+  # `cancelled` stop reason, even when the turn then fails or the handler
+  # reports another one. Other fields of a response map, such as usage, stay.
+  defp cancelled_result(%{} = result) do
+    result
+    |> Map.delete(:stop_reason)
+    |> Maps.stringify_keys()
+    |> Map.put("stopReason", "cancelled")
+  end
+
+  defp cancelled_result(_result), do: "cancelled"
+
+  # For a cancelled prompt whose turn failed or timed out. Like the error reply
+  # it replaces, the prompt is released even if the response cannot be sent.
+  defp finish_cancelled_prompt(prompt_id, state) do
+    case finish_prompt_response(prompt_id, "cancelled", state) do
+      {:ok, state} -> state
+      {:error, _reason, state} -> cleanup_prompt(state, prompt_id)
+    end
+  end
+
+  # Also drops the prompt's handler callbacks still out (`handle_prompt`,
+  # `handle_cancel`): their results are ignored once the prompt is answered,
+  # and a later `$/cancel_request` for its id must not answer it again.
   defp cleanup_prompt(state, prompt_id) do
     case Map.pop(state.pending_prompts, prompt_id) do
       {nil, _pending} ->
@@ -1526,13 +1557,26 @@ defmodule Arbor.ACP.Agent do
       {%{session_id: session_id} = prompt, pending} ->
         cancel_timer(Map.get(prompt, :timer_ref))
 
+        {callbacks, keep} =
+          Enum.split_with(state.pending_callbacks, &prompt_callback?(&1, prompt_id))
+
+        Enum.each(callbacks, fn {_ref, callback} ->
+          cancel_timer(Map.get(callback, :timer_ref))
+        end)
+
         %{
           state
           | pending_prompts: pending,
+            pending_callbacks: Map.new(keep),
             active_prompts: Map.delete(state.active_prompts, session_id)
         }
     end
   end
+
+  # A callback of the prompt `prompt_id` (`handle_prompt`, `handle_cancel`).
+  # Other callbacks carry no `:prompt_id`; a prompt's JSON-RPC id may be null.
+  defp prompt_callback?({_ref, callback}, prompt_id),
+    do: Map.fetch(callback, :prompt_id) == {:ok, prompt_id}
 
   defp start_mcp_session(kind, capability, callback, id, state, mcp_kind, params, fun) do
     if Capabilities.supported?(state.agent_capabilities, capability) and
@@ -2133,6 +2177,11 @@ defmodule Arbor.ACP.Agent do
         %{kind: :prompt, prompt_id: prompt_id} ->
           handle_prompt_result(prompt_id, {:error, reason}, acc)
 
+        # The prompt the client cancelled: it is answered `cancelled`, not
+        # with the handler's failure, unless it was answered already.
+        %{kind: :cancel, prompt_id: prompt_id} ->
+          finish_cancelled_prompt(prompt_id, acc)
+
         %{request_id: id} = callback ->
           acc
           |> abort_mcp(callback)
@@ -2155,7 +2204,7 @@ defmodule Arbor.ACP.Agent do
   end
 
   defp expire_callback(%{kind: :cancel, prompt_id: prompt_id}, state) do
-    finish_cancel(prompt_id, "cancelled", state)
+    finish_cancelled_prompt(prompt_id, state)
   end
 
   defp expire_callback(%{request_id: id} = callback, state) do
@@ -2169,20 +2218,23 @@ defmodule Arbor.ACP.Agent do
       nil ->
         state
 
-      %{request_id: id} ->
+      %{request_id: id} = prompt ->
         {callbacks, keep} =
-          Enum.split_with(state.pending_callbacks, fn {_ref, callback} ->
-            Map.get(callback, :prompt_id) == prompt_id
-          end)
+          Enum.split_with(state.pending_callbacks, &prompt_callback?(&1, prompt_id))
 
         Enum.each(callbacks, fn {_ref, callback} ->
           cancel_timer(Map.get(callback, :timer_ref))
         end)
 
-        state
-        |> Map.put(:pending_callbacks, Map.new(keep))
-        |> cleanup_prompt(prompt_id)
-        |> send_without_reply(Protocol.encode_error(-32603, "Prompt timed out", nil, id))
+        state = Map.put(state, :pending_callbacks, Map.new(keep))
+
+        if Map.get(prompt, :cancelled?, false) do
+          finish_cancelled_prompt(prompt_id, state)
+        else
+          state
+          |> cleanup_prompt(prompt_id)
+          |> send_without_reply(Protocol.encode_error(-32603, "Prompt timed out", nil, id))
+        end
     end
   end
 

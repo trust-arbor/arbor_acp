@@ -1,6 +1,6 @@
 {
-  "reviewedSdkVersion": "2.12.0",
-  "v1SchemaSha256": "d3ddaefbee593abf74beeda91bdf57b58ef99bf90219dc1cb4ae90be3ba18518",
-  "v1UnstableSchemaSha256": "81846e35ea03368ab78d7f5eebaa2f6638329ac98fa10b216de2e881ee5429ed",
-  "v2SchemaSha256": "8514da63fb39f050ca56a49470a90dc3fd194ebae3f08eb29301504a71bcde66"
+  "reviewedSdkVersion": "2.15.0",
+  "v1SchemaSha256": "20733502ca057586f264ace225f4ce8145fbf2ad7eeef7634cdd09bc86223fd2",
+  "v1UnstableSchemaSha256": "2a6ae9243dacafe971d4372915bed60b77742f2c5452f562a94798856506d1b7",
+  "v2SchemaSha256": "8b2ed95560f388c6e7005d3f7d1d0d70e55c9a1fa85a4f9ce5c88bf8a9c67b80"
 }

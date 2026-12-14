@@ -130,7 +130,7 @@
       kind: :inbound,
       message: %{
         "command" => "get_available_models",
-        "error" => "no key configured",
+        "error" => "No API key found for anthropic.",
         "id" => "pi-<8>",
         "success" => false,
         "type" => "response"
@@ -208,7 +208,7 @@
       kind: :inbound,
       message: %{
         "command" => "get_available_models",
-        "error" => "Not Configured",
+        "error" => "401 Unauthorized",
         "id" => "pi-<13>",
         "success" => false,
         "type" => "response"
@@ -286,7 +286,7 @@
       kind: :inbound,
       message: %{
         "command" => "get_available_models",
-        "error" => "HTTP 403 forbidden",
+        "error" => "Invalid API key",
         "id" => "pi-<18>",
         "success" => false,
         "type" => "response"
@@ -364,7 +364,7 @@
       kind: :inbound,
       message: %{
         "command" => "get_available_models",
-        "error" => "permission denied",
+        "error" => "Your token has expired",
         "id" => "pi-<23>",
         "success" => false,
         "type" => "response"

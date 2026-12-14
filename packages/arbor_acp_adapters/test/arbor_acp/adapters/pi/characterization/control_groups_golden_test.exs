@@ -15,9 +15,11 @@ defmodule Arbor.ACP.Adapters.Pi.ControlGroupsGoldenTest do
       answers, and the emitted order `response`, `available_commands_update`;
     * the first failed member answering the ACP request at once with
       `-32603 <error>` (or the `-32000` auth-required error when the text
-      looks like an authentication failure, or when the model list is
-      empty) and every later response for that group being dropped as
-      untracked; a failed or cancelled session change writing nothing more;
+      reads as a missing or rejected credential, using the narrow patterns
+      of a failed prompt, so a 403, quota, permission or "not configured"
+      error stays `-32603`, or when the model list is empty) and every later
+      response for that group being dropped as untracked; a failed or
+      cancelled session change writing nothing more;
     * the fallbacks applied to a sparse `get_state` (minted `pi-<n>` session
       id, first catalog entry as current model, default thinking level,
       no session-map entry without a session file), a current model that
@@ -174,10 +176,10 @@ defmodule Arbor.ACP.Adapters.Pi.ControlGroupsGoldenTest do
     test "auth_like_error_text_maps_to_auth_required" do
       texts = [
         "Missing API key for anthropic",
-        "no key configured",
-        "Not Configured",
-        "HTTP 403 forbidden",
-        "permission denied",
+        "No API key found for anthropic.",
+        "401 Unauthorized",
+        "Invalid API key",
+        "Your token has expired",
         "Authentication failed"
       ]
 
@@ -209,6 +211,37 @@ defmodule Arbor.ACP.Adapters.Pi.ControlGroupsGoldenTest do
                  &1
                )
              )
+    end
+
+    test "quota_permission_and_configuration_errors_are_not_auth_required" do
+      texts = [
+        "no key configured",
+        "Not Configured",
+        "HTTP 403 forbidden",
+        "permission denied",
+        "API key monthly quota exceeded",
+        "429: API key rate limit reached"
+      ]
+
+      steps =
+        Enum.flat_map(Enum.with_index(texts, 1), fn {text, acp_id} ->
+          [
+            Flows.session_new(acp_id),
+            {:respond, "new_session", %{}},
+            {:respond_error, "get_available_models", text}
+          ]
+        end)
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "quota_permission_and_configuration_errors_are_not_auth_required",
+          steps
+        )
+
+      errors = transcript |> PiGolden.messages() |> Enum.map(& &1["error"])
+
+      assert Enum.map(texts, &%{"code" => -32_603, "message" => &1}) == errors
     end
 
     test "empty_model_list_is_auth_required_even_when_every_response_succeeded" do

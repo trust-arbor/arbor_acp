@@ -534,7 +534,12 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.SessionStore do
   defp rewrite_session_ids(value, _new_session_id), do: value
 
   @doc false
-  def new_session_id do
+  def new_session_id, do: new_uuid()
+
+  # A random (version 4) UUID, the form Claude Code uses for session ids and
+  # for the `uuid` of each SDK message.
+  @doc false
+  def new_uuid do
     <<u0::32, u1::16, u2::16, u3::16, u4::48>> = :crypto.strong_rand_bytes(16)
     u2 = bor(band(u2, 0x0FFF), 0x4000)
     u3 = bor(band(u3, 0x3FFF), 0x8000)

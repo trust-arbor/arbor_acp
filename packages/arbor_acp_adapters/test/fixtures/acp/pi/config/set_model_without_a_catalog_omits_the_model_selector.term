@@ -20,7 +20,7 @@
       message: %{
         "id" => 1,
         "method" => "session/set_model",
-        "params" => %{"modelId" => "gpt-5.1", "sessionId" => "pi-session"}
+        "params" => %{"modelId" => "gpt-5.1", "sessionId" => nil}
       }
     },
     result: %{error: "Unknown modelId: gpt-5.1", tag: :error}
@@ -31,7 +31,7 @@
       message: %{
         "id" => 2,
         "method" => "session/set_model",
-        "params" => %{"modelId" => "openai/gpt-5.1", "sessionId" => "pi-session"}
+        "params" => %{"modelId" => "openai/gpt-5.1", "sessionId" => nil}
       }
     },
     result: %{
@@ -40,7 +40,7 @@
           "jsonrpc" => "2.0",
           "method" => "session/update",
           "params" => %{
-            "sessionId" => "pi-session",
+            "sessionId" => "default",
             "update" => %{
               "configOptions" => [
                 %{
@@ -125,7 +125,7 @@
       message: %{
         "id" => 3,
         "method" => "session/set_mode",
-        "params" => %{"modeId" => "high", "sessionId" => "pi-session"}
+        "params" => %{"modeId" => "high", "sessionId" => nil}
       }
     },
     result: %{
@@ -134,7 +134,7 @@
           "jsonrpc" => "2.0",
           "method" => "session/update",
           "params" => %{
-            "sessionId" => "pi-session",
+            "sessionId" => "default",
             "update" => %{"currentModeId" => "high", "sessionUpdate" => "current_mode_update"}
           }
         },
@@ -142,7 +142,7 @@
           "jsonrpc" => "2.0",
           "method" => "session/update",
           "params" => %{
-            "sessionId" => "pi-session",
+            "sessionId" => "default",
             "update" => %{
               "configOptions" => [
                 %{

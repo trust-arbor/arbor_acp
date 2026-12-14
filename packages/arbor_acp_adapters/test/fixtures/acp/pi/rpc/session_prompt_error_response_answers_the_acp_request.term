@@ -384,7 +384,7 @@
                 }
               ]
             },
-            "message" => "Configure an API key or log in with an OAuth provider."
+            "message" => "401 Unauthorized"
           },
           "id" => 4,
           "jsonrpc" => "2.0"

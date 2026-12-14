@@ -126,17 +126,18 @@
         "id" => "acp-prompt",
         "jsonrpc" => "2.0",
         "method" => "session/prompt",
-        "params" => %{"prompt" => "first", "sessionId" => "claude_sdk_<1>"}
+        "params" => %{"prompt" => "hi", "sessionId" => "claude_sdk_<1>"}
       }
     },
     result: %{
       tag: :ok,
       writes: [
         %{
-          "message" => %{"content" => [%{"text" => "first", "type" => "text"}], "role" => "user"},
+          "message" => %{"content" => [%{"text" => "hi", "type" => "text"}], "role" => "user"},
           "parent_tool_use_id" => nil,
           "session_id" => "claude_sdk_<1>",
-          "type" => "user"
+          "type" => "user",
+          "uuid" => "<prompt-uuid-1>"
         }
       ]
     }
@@ -145,24 +146,16 @@
     step: %{
       kind: :outbound,
       message: %{
+        "id" => "acp-prompt-2",
         "jsonrpc" => "2.0",
-        "method" => "session/cancel",
-        "params" => %{"sessionId" => "claude_sdk_<1>"}
+        "method" => "session/prompt",
+        "params" => %{"prompt" => "again", "sessionId" => "claude_sdk_<1>"}
       }
     },
-    result: %{
-      tag: :ok,
-      writes: [
-        %{
-          "request" => %{"subtype" => "interrupt"},
-          "request_id" => "ex_mcp_interrupt_<1>",
-          "type" => "control_request"
-        }
-      ]
-    }
+    result: %{skipped: true, tag: :ok}
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
-    step: %{kind: :note, text: "Claude answers the interrupted turn with its own result"},
+    step: %{kind: :note, text: "The queued prompt keeps its own uuid when the result starts it"},
     result: %{}
   },
   %Arbor.ACP.Test.ClaudeGolden.Entry{
@@ -172,7 +165,6 @@
         "is_error" => false,
         "result" => "",
         "session_id" => "00000001-0000-4000-8000-000000000001",
-        "stop_reason" => "cancelled",
         "subtype" => "success",
         "type" => "result",
         "usage" => %{
@@ -293,7 +285,7 @@
                 }
               }
             },
-            "stopReason" => "cancelled",
+            "stopReason" => "end_turn",
             "usage" => %{
               "cacheCreationTokens" => 1,
               "cacheReadTokens" => 3,
@@ -303,7 +295,16 @@
           }
         }
       ],
-      tag: :messages
+      tag: :messages_and_write,
+      writes: [
+        %{
+          "message" => %{"content" => [%{"text" => "again", "type" => "text"}], "role" => "user"},
+          "parent_tool_use_id" => nil,
+          "session_id" => "claude_sdk_<1>",
+          "type" => "user",
+          "uuid" => "<prompt-uuid-2>"
+        }
+      ]
     }
   }
 ]

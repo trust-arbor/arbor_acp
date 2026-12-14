@@ -25,6 +25,9 @@ defmodule Arbor.ACP.Adapters.Pi.SessionSafetyGoldenTest do
       candidate;
     * `session/delete` for the active session dropping its pending prompt
       silently, and for another session leaving the active prompt running;
+    * a `session/prompt` or `session/set_mode` for a session that a later
+      `session/new` replaced failing (`-32602` for the prompt) without
+      writing to Pi, and leaving the current session to serve and close;
     * the auth-failure cleanup after an empty model catalog honoring the
       same file rules;
     * `session_dir` falling back to the agent settings' `sessionDir` for
@@ -691,6 +694,69 @@ defmodule Arbor.ACP.Adapters.Pi.SessionSafetyGoldenTest do
 
       assert [{_, %{exists: true}}, {_, %{content: %{"sessions" => %{"pi-session" => _}}}}] =
                file_results(transcript)
+    end
+  end
+
+  describe "requests for a session that is not loaded" do
+    test "a_prompt_for_a_replaced_session_is_refused_before_it_reaches_pi" do
+      first = %{"sessionId" => "first", "sessionFile" => Flows.session_file("first")}
+      second = %{"sessionId" => "second", "sessionFile" => Flows.session_file("second")}
+
+      steps =
+        [{:init, managed: true}] ++
+          Flows.open_session(1, state: first) ++
+          [{:note, "A second session/new replaces the first session's Pi process"}] ++
+          Flows.open_session(2, state: second) ++
+          [
+            Flows.prompt(3, "for first", %{"sessionId" => "first"}),
+            Flows.set_mode(4, "high", %{"sessionId" => "first"}),
+            Flows.prompt(5, "for second", %{"sessionId" => "second"}),
+            Flows.text_delta("done"),
+            Flows.agent_settled(),
+            {:outbound,
+             %{"method" => "session/close", "id" => 6, "params" => %{"sessionId" => "second"}}}
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "a_prompt_for_a_replaced_session_is_refused_before_it_reaches_pi",
+          steps
+        )
+
+      not_loaded =
+        ~s(Session "first" is not loaded; send session/load or session/resume first)
+
+      [prompt_first, mode_first, prompt_second, _delta, settled, close] =
+        transcript |> Enum.take(-6) |> Enum.map(& &1.result)
+
+      assert %{
+               tag: :messages,
+               messages: [%{"id" => 3, "error" => %{"code" => -32_602, "message" => ^not_loaded}}]
+             } = prompt_first
+
+      refute Map.has_key?(prompt_first, :port_writes)
+      assert %{tag: :error, error: ^not_loaded} = mode_first
+      refute Map.has_key?(mode_first, :port_writes)
+
+      assert %{port_writes: [%{"type" => "prompt", "message" => "for second"}]} = prompt_second
+
+      assert %{
+               messages: [
+                 %{
+                   "id" => 5,
+                   "result" => %{
+                     "stopReason" => "end_turn",
+                     "_meta" => %{"ex_mcp" => %{"sessionId" => "second", "text" => "done"}}
+                   }
+                 }
+               ]
+             } = settled
+
+      assert %{tag: :reply, port: :closed} = close
+
+      assert ["for second"] =
+               for(%{"type" => "prompt", "message" => m} <- PiGolden.writes(transcript), do: m)
     end
   end
 end

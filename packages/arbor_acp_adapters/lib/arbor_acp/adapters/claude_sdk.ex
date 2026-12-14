@@ -89,6 +89,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :fast_mode_enabled,
     :current_agent,
     :pending_prompt_id,
+    :pending_prompt_uuid,
+    :cancelled_prompt_id,
+    :interrupted_result_owed?,
+    :turn_active?,
     :active_prompt_session_id,
     :init_response,
     :bypass_allowed?,
@@ -151,6 +155,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     :fast_mode_enabled,
     :current_agent,
     :pending_prompt_id,
+    # The `uuid` stamped on the user message of `pending_prompt_id`. A result
+    # that names it answers the prompt even when Claude Code started the turn
+    # on its own (see Mapper.handle_result/2).
+    :pending_prompt_uuid,
+    # The pending prompt a `session/cancel` targeted. Claude Code answers an
+    # interrupt with an ordinary result, so this is what makes the prompt end
+    # `cancelled` whenever it settles.
+    :cancelled_prompt_id,
     :active_prompt_session_id,
     :init_response,
     # False when the host opted this session out of bypassPermissions through
@@ -162,6 +174,21 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     # for a session id it has not been given yet).
     auto_fallback_warned?: false,
     auto_fallback_pending?: false,
+    # True when a `session/cancel` interrupted a turn that was not the
+    # cancelled prompt's, and that turn's aborted result is still to come:
+    # it ends that turn only (Mapper.owed_interrupted_result?/2). Set when
+    # Claude Code withdrew the prompt from its queue or reports it still
+    # queued (Mapper.withdraw_reply/5, Mapper.interrupt_receipt/4), or when a
+    # prompt that had its result already is cancelled while Claude Code runs
+    # a turn (cancel_pending_prompt/2). Kept while the same Claude process
+    # lives (forget_process_turn/1).
+    interrupted_result_owed?: false,
+    # True from a turn's `system/init` or first main-conversation output (a
+    # stream event, an assistant or user message without
+    # `parent_tool_use_id`) after a result until the next result: Claude Code
+    # is running a turn, and a result for it is to come. Kept per Claude
+    # process; a replayed transcript does not change it.
+    turn_active?: false,
     # `result.modelUsage` is a running total for the whole Claude process, so
     # `last_model_usage` is the previous reading and `turn_model_usage` the
     # increments accumulated for the turn being answered.
@@ -631,6 +658,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     %{
       state
       | pending_prompt_id: nil,
+        pending_prompt_uuid: nil,
+        cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         text_acc: [],
         thinking_acc: [],
@@ -1273,23 +1302,14 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   defp handle_notification("session/cancel", %{"params" => params}, state) do
     session_id = params["sessionId"] || state.active_prompt_session_id || state.session_id
     {cancelled_messages, state} = cancel_queued_prompts(state, session_id)
-    request_id = control_id("interrupt")
+    {settled_messages, writes, state} = cancel_pending_prompt(state, session_id)
+    {data, state} = cancel_writes(writes, state)
 
-    state = %{
-      state
-      | pending_controls: Map.put(state.pending_controls, request_id, :interrupt),
-        background_subagents: MapSet.new(),
-        deferred_result: nil
-    }
-
-    data =
-      ClaudeProtocol.control_request(request_id, %{"subtype" => "interrupt"})
-      |> ClaudeProtocol.line()
-
-    if cancelled_messages == [] do
-      {:ok, data, state}
-    else
-      {:messages_and_write, cancelled_messages, data, state}
+    case {settled_messages ++ cancelled_messages, data} do
+      {[], []} -> {:ok, :skip, state}
+      {[], data} -> {:ok, data, state}
+      {messages, []} -> {:messages, messages, state}
+      {messages, data} -> {:messages_and_write, messages, data, state}
     end
   end
 
@@ -1833,6 +1853,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
   defp do_open_session_process(session_id, cmd, args, opts, state) do
     case PortRunner.open(cmd, args, opts, __MODULE__) do
       {:ok, handle} ->
+        state = forget_process_turn(state)
         [actor] = Subprocess.linked_processes(handle)
         monitor = Process.monitor(actor)
         request_id = control_id("initialize")
@@ -2409,6 +2430,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       | session_id: nil,
         claude_session_id: nil,
         pending_prompt_id: nil,
+        pending_prompt_uuid: nil,
+        cancelled_prompt_id: nil,
         active_prompt_session_id: nil,
         prompt_queue: PromptQueue.new(),
         text_acc: [],
@@ -2421,6 +2444,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
         background_subagents: MapSet.new(),
         deferred_result: nil
     }
+    |> forget_closed_process_turn()
   end
 
   defp clear_deleted_session_fields(state, _session_id), do: state
@@ -2432,6 +2456,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
           %{
             state
             | pending_prompt_id: id,
+              pending_prompt_uuid: message["uuid"],
+              cancelled_prompt_id: nil,
               active_prompt_session_id: session_id || state.session_id,
               session_id: session_id || state.session_id,
               text_acc: [],
@@ -2530,6 +2556,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
             background_subagents: MapSet.new(),
             deferred_result: nil
         }
+        |> forget_closed_process_turn()
       else
         state
       end
@@ -2583,6 +2610,149 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
     %{state | cleanup_result: if(reason, do: {:error, reason}, else: :ok)}
   end
 
+  # ACP v1: once the client cancels, the prompt MUST end `cancelled`. Claude
+  # Code answers an `interrupt` with an ordinary result (`error_during_execution`,
+  # `is_error: true`, `stop_reason: null` or the last API stop reason,
+  # `terminal_reason: "aborted_streaming"`), so the cancel is recorded and the
+  # prompt is answered `cancelled` when it settles, with that result's usage
+  # and `_meta` (Mapper.settle_result/2).
+  #
+  # A cancelled prompt does not wait for its background subagents. One whose
+  # own result is already in, and that only waits for them, is answered now
+  # from that result: the interrupt may find no turn to stop, and then no
+  # result comes.
+  defp cancel_pending_prompt(
+         %{pending_prompt_id: id, active_prompt_session_id: session_id} = state,
+         session_id
+       )
+       when not is_nil(id) do
+    state = %{state | cancelled_prompt_id: id, background_subagents: MapSet.new()}
+
+    if state.deferred_result do
+      # The prompt's own turn ended with the result it holds, so a turn the
+      # interrupt stops is one Claude Code started since: its aborted result
+      # must not answer the next prompt, even without an origin
+      # (Mapper.owed_interrupted_result?/2). When no such turn is known to
+      # run, no result is owed: the interrupt may stop nothing, and a debt
+      # that no result pays would take the next cancelled prompt's own
+      # aborted result for it.
+      owed? = state.interrupted_result_owed? or state.turn_active?
+      {messages, writes, state} = Mapper.settle_deferred_result(state)
+      {messages, writes, %{state | interrupted_result_owed?: owed?}}
+    else
+      {[], [], state}
+    end
+  end
+
+  defp cancel_pending_prompt(state, _session_id), do: {[], [], state}
+
+  # The cancelled prompt, still pending, is taken out of Claude Code's queue
+  # if it waits there (behind a turn Claude Code started on its own). The
+  # reply says whether it was (Mapper.withdraw_reply/5); a CLI without
+  # `cancel_async_message` answers it with an error, and the prompt then
+  # runs after the interrupt and is answered by its own result. Like the
+  # interrupt's, the control records whether the stopped turn's aborted
+  # result has come in before the reply.
+  defp withdraw_cancelled_prompt(
+         %{pending_prompt_id: id, cancelled_prompt_id: id, pending_prompt_uuid: uuid} = state
+       )
+       when not is_nil(id) and is_binary(uuid) do
+    request_id = control_id("cancel_async_message")
+
+    line =
+      request_id
+      |> ClaudeProtocol.control_request(%{
+        "subtype" => "cancel_async_message",
+        "message_uuid" => uuid
+      })
+      |> ClaudeProtocol.line()
+
+    state = %{
+      state
+      | pending_controls:
+          Map.put(state.pending_controls, request_id, {:withdraw, id, uuid, false})
+    }
+
+    {[line], state}
+  end
+
+  defp withdraw_cancelled_prompt(state), do: {[], state}
+
+  # A plain interrupt, as claude-agent-acp's v1 cancel sends: Claude Code
+  # keeps what waits in its queue, such as the notification of a background
+  # task that ended, and runs it next. Only the cancelled prompt is taken
+  # out of the queue, by the `cancel_async_message` written before the
+  # interrupt so that the interrupt cannot let the queue hand it to a turn
+  # first. A queued prompt that the settle before started goes after both.
+  #
+  # A repeated cancel adds no withdrawal or interrupt while the first
+  # interrupt is unanswered and the turn it stops has not ended: Claude Code
+  # takes both requests at once, so a second interrupt stops no other turn,
+  # and its reply would owe that turn's result again after the first
+  # reply's debt is paid. Once that turn's result is in, the prompt itself
+  # may be running, and a cancel interrupts it.
+  defp cancel_writes(writes, state) do
+    if cancel_in_flight?(state) do
+      {writes, state}
+    else
+      {withdraw, state} = withdraw_cancelled_prompt(state)
+      request_id = control_id("interrupt")
+
+      state = %{
+        state
+        | pending_controls: Map.put(state.pending_controls, request_id, interrupt_control(state))
+      }
+
+      interrupt =
+        request_id
+        |> ClaudeProtocol.control_request(%{"subtype" => "interrupt"})
+        |> ClaudeProtocol.line()
+
+      {withdraw ++ [interrupt | writes], state}
+    end
+  end
+
+  defp cancel_in_flight?(
+         %{pending_prompt_id: id, cancelled_prompt_id: id, pending_prompt_uuid: uuid} = state
+       )
+       when not is_nil(id) and is_binary(uuid) do
+    Enum.any?(state.pending_controls, fn {_request_id, control} ->
+      match?({:interrupt, ^id, ^uuid, false}, control)
+    end)
+  end
+
+  defp cancel_in_flight?(_state), do: false
+
+  # The interrupt of a cancel that leaves its prompt pending carries the
+  # prompt, whose uuid the receipt may list as still queued
+  # (Mapper.interrupt_receipt/4), and whether the stopped turn's aborted
+  # result has come in before the receipt.
+  defp interrupt_control(%{pending_prompt_id: id, cancelled_prompt_id: id} = state)
+       when not is_nil(id),
+       do: {:interrupt, id, state.pending_prompt_uuid, false}
+
+  defp interrupt_control(_state), do: :interrupt
+
+  # A new Claude process for a session starts with no turn and answers none
+  # of the old process's controls, so a result owed to an interrupt of the
+  # old one never comes.
+  defp forget_process_turn(state) do
+    controls =
+      Map.reject(state.pending_controls, fn {_id, control} ->
+        control == :interrupt or match?({:interrupt, _, _, _}, control) or
+          match?({:withdraw, _, _, _}, control)
+      end)
+
+    %{state | interrupted_result_owed?: false, turn_active?: false, pending_controls: controls}
+  end
+
+  # Unmanaged, the Claude process outlives the session that closes: a turn
+  # it still runs ends with a result, which pays the debt of the cancel that
+  # interrupted it whatever session comes next. A managed session's process
+  # closes with it.
+  defp forget_closed_process_turn(%{managed?: true} = state), do: forget_process_turn(state)
+  defp forget_closed_process_turn(state), do: state
+
   defp cancel_active_prompt(%{pending_prompt_id: nil} = state, _session_id), do: {[], state}
 
   defp cancel_active_prompt(%{active_prompt_session_id: session_id} = state, session_id) do
@@ -2592,6 +2762,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       %{
         state
         | pending_prompt_id: nil,
+          pending_prompt_uuid: nil,
+          cancelled_prompt_id: nil,
           active_prompt_session_id: nil,
           text_acc: [],
           thinking_acc: [],

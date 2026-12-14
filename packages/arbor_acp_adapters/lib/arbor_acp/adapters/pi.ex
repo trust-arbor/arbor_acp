@@ -31,6 +31,7 @@ defmodule Arbor.ACP.Adapters.Pi do
   alias Arbor.ACP.Adapters.Pi.Config
   alias Arbor.ACP.Adapters.Pi.Events
   alias Arbor.ACP.Adapters.Pi.Prompt
+  alias Arbor.ACP.Adapters.Pi.PromptError
   alias Arbor.ACP.Adapters.Pi.PromptFlow
   alias Arbor.ACP.Adapters.Pi.RPC
   alias Arbor.ACP.Adapters.Pi.Sessions
@@ -281,11 +282,16 @@ defmodule Arbor.ACP.Adapters.Pi do
         state
       ) do
     with :ok <- check_synced(state),
-         :ok <- check_no_session_change(state) do
+         :ok <- check_no_session_change(state),
+         :ok <- check_current_session(params, state) do
       {message, images} = Prompt.to_pi_message(params["prompt"])
       translate_prompt_message(message, images, acp_id, params, state)
     else
-      {:error, reason} -> {:error, reason, state}
+      {:error, {:invalid_params, reason}} ->
+        {:messages, [Envelope.error(acp_id, -32_602, reason)], state}
+
+      {:error, reason} ->
+        {:error, reason, state}
     end
   end
 
@@ -344,25 +350,33 @@ defmodule Arbor.ACP.Adapters.Pi do
     mode = params["modeId"]
 
     with :ok <- check_synced(state),
+         :ok <- check_current_session(params, state),
          {:ok, messages, data, state} <-
            Config.set_thinking_plan(mode, params["sessionId"], state) do
       deliver_messages_and_ack(messages, data, override_refresh_level(state))
     else
+      {:error, {:invalid_params, reason}} -> {:error, reason, state}
       {:error, reason} -> {:error, reason, state}
       :error -> {:error, "Unknown modeId: #{inspect(mode)}", state}
     end
   end
 
   def translate_outbound(%{"method" => "session/set_model", "params" => params} = message, state) do
-    translate_set_model(params["modelId"], params["sessionId"], message["id"], state)
+    case check_current_session(params, state) do
+      :ok -> translate_set_model(params["modelId"], params["sessionId"], message["id"], state)
+      {:error, {:invalid_params, reason}} -> {:error, reason, state}
+    end
   end
 
   def translate_outbound(
         %{"method" => "session/set_config_option", "params" => params} = message,
         state
       ) do
-    case check_synced(state) do
-      :ok -> translate_config_option(params["configId"], params["value"], message["id"], state)
+    with :ok <- check_synced(state),
+         :ok <- check_current_session(params, state) do
+      translate_config_option(params["configId"], params["value"], message["id"], state)
+    else
+      {:error, {:invalid_params, reason}} -> {:error, reason, state}
       {:error, reason} -> {:error, reason, state}
     end
   end
@@ -1133,9 +1147,16 @@ defmodule Arbor.ACP.Adapters.Pi do
 
     {running, abort?, state} =
       case state.pending_prompt do
-        %{acp_id: acp_id, msg_id: msg_id} ->
+        %{acp_id: acp_id, msg_id: _msg_id} = prompt ->
           response = Envelope.response(acp_id, %{"stopReason" => "cancelled"})
-          state = %{state | pending_prompt: nil, text_acc: [], aborted_turn: %{msg_id: msg_id}}
+
+          # A `get_state` already sent to confirm a handled reply still ends
+          # the turn when its reply comes (PromptFlow.handled_confirmed?/2).
+          turn =
+            Map.take(prompt, [:msg_id, :model_started?, :handled_probe])
+            |> Map.put_new(:model_started?, false)
+
+          state = %{state | pending_prompt: nil, text_acc: [], aborted_turn: turn}
           {[response], true, state}
 
         _none ->
@@ -1503,6 +1524,27 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp check_synced(_state), do: :ok
 
+  # The adapter serves one session at a time, the one its Pi process is on. A
+  # request naming another session (one a later session/new or session/load
+  # replaced, a closed one, or one never loaded here) fails before anything
+  # reaches Pi, so it cannot run in, or change, the current session's Pi
+  # process. A request without a sessionId uses the current session.
+  defp check_current_session(params, state) do
+    case params["sessionId"] do
+      nil ->
+        :ok
+
+      session_id ->
+        if session_id == state.session_id,
+          do: :ok,
+          else:
+            {:error,
+             {:invalid_params,
+              "Session #{inspect(session_id)} is not loaded; " <>
+                "send session/load or session/resume first"}}
+    end
+  end
+
   defp run_session_setup({:new, acp_id, cwd}, state) do
     previous = previous_session(state)
 
@@ -1745,11 +1787,7 @@ defmodule Arbor.ACP.Adapters.Pi do
   end
 
   defp translate_slash_command({:ok, name, args}, acp_id, params, state) do
-    context = %{
-      acp_id: acp_id,
-      params: params,
-      session_id: params["sessionId"] || state.session_id
-    }
+    context = %{acp_id: acp_id, params: params, session_id: state.session_id}
 
     route_slash_command(name, args, context, state)
   end
@@ -2117,6 +2155,23 @@ defmodule Arbor.ACP.Adapters.Pi do
       event["success"] == false and match?(%{msg_id: ^id}, state.aborted_turn) ->
         finish_aborted_turn(state)
 
+      # Pi handled the input without a model run (an extension command or
+      # input handler consumed it), so no agent_settled follows, unless the
+      # command started a run it did not wait for: its agent_start can come
+      # after this reply. As pi-acp does, the turn ends only once a round
+      # trip to Pi shows no run started meanwhile.
+      PromptFlow.handled_without_run?(id, event, state.pending_prompt) ->
+        confirm_handled(:pending_prompt, state)
+
+      PromptFlow.handled_without_run?(id, event, state.aborted_turn) ->
+        confirm_handled(:aborted_turn, state)
+
+      PromptFlow.handled_confirmed?(id, state.pending_prompt) ->
+        settle_prompt(state)
+
+      PromptFlow.handled_confirmed?(id, state.aborted_turn) ->
+        finish_aborted_turn(state)
+
       true ->
         case Map.pop(state.pending_controls, id) do
           {nil, pending_controls} ->
@@ -2317,10 +2372,26 @@ defmodule Arbor.ACP.Adapters.Pi do
     {:skip, %{state | last_usage: %{}}}
   end
 
-  defp process_event(%{"type" => "agent_settled"}, state) do
-    {response, state} = PromptFlow.settle(state)
-    start_queued_after([response], state)
-  end
+  defp process_event(%{"type" => "agent_settled"}, state), do: settle_prompt(state)
+
+  # A model run started for the prompt, so it settles on agent_settled even if
+  # Pi's reply says the input was handled (an extension command that ran a
+  # turn of its own).
+  defp process_event(%{"type" => "agent_start"}, state),
+    do: {:skip, PromptFlow.mark_model_started(state)}
+
+  # A provider failure fails the turn; a later successful message clears it
+  # (a retry recovered). The prompt is answered at agent_settled.
+  defp process_event(
+         %{"type" => "message_end", "message" => %{"role" => "assistant"} = message},
+         state
+       ),
+       do: {:skip, PromptFlow.assistant_message_end(message, state)}
+
+  # A failed or aborted automatic compaction fails the turn. Pi emits
+  # `compaction_end`; `auto_compaction_end` is the older name.
+  defp process_event(%{"type" => "compaction_end"} = event, state),
+    do: {:skip, PromptFlow.compaction_ended(event, state)}
 
   defp process_event(%{"type" => type} = event, state)
        when type in [
@@ -2329,6 +2400,7 @@ defmodule Arbor.ACP.Adapters.Pi do
               "auto_retry_start",
               "auto_retry_end"
             ] do
+    state = record_turn_failure(type, event, state)
     {:messages, Events.auto_status_messages(state.session_id, type, event), state}
   end
 
@@ -2338,7 +2410,6 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp process_event(%{"type" => type}, state)
        when type in [
-              "agent_start",
               "turn_start",
               "turn_end",
               "message_start",
@@ -2352,6 +2423,14 @@ defmodule Arbor.ACP.Adapters.Pi do
     Logger.debug("[Pi Adapter] Unhandled event: #{inspect(event["type"])}")
     {:skip, state}
   end
+
+  defp record_turn_failure("auto_retry_end", event, state),
+    do: PromptFlow.retry_ended(event, state)
+
+  defp record_turn_failure("auto_compaction_end", event, state),
+    do: PromptFlow.compaction_ended(event, state)
+
+  defp record_turn_failure(_type, _event, state), do: state
 
   defp handle_extension_ui_request(%{"id" => id, "method" => "select"} = event, state)
        when is_binary(id) and id != "" do
@@ -2708,21 +2787,37 @@ defmodule Arbor.ACP.Adapters.Pi do
 
   defp finish_prompt_error(event, state) do
     acp_id = state.pending_prompt.acp_id
-
-    error =
-      if auth_error?(event["error"]) do
-        auth_required_error(acp_id, state)
-      else
-        Envelope.error(acp_id, -32_603, to_string(event["error"] || "Pi prompt failed"))
-      end
+    error = prompt_error(acp_id, PromptError.from_reason(event["error"]), state)
 
     # Pi runs no turn for a prompt it refused, so the next queued prompt
     # starts now instead of waiting for an agent_settled that never comes.
     start_queued_after([error], %{state | pending_prompt: nil, text_acc: []})
   end
 
+  # A refused prompt or a failed turn carries Pi's (or the provider's) own
+  # message. Only a missing or rejected credential asks for login, with the
+  # adapter's auth methods; a quota, permission or provider error is an
+  # internal error.
+  defp prompt_error(acp_id, %{auth?: true, message: message}, state),
+    do:
+      Envelope.error(acp_id, Types.auth_required_code(), message, %{
+        "authMethods" => auth_methods(state.opts)
+      })
+
+  defp prompt_error(acp_id, %{message: message}, _state),
+    do: Envelope.error(acp_id, -32_603, message)
+
   defp finish_aborted_turn(state),
     do: start_queued_after([], %{state | aborted_turn: nil, last_usage: %{}})
+
+  # Answers the active prompt now that its turn is over, and starts the next
+  # queued prompt.
+  # A failed turn answers with Pi's error; the next queued prompt still
+  # starts, as after a refused prompt.
+  defp settle_prompt(state) do
+    {response, state} = PromptFlow.settle(state, &prompt_error(&1, &2, state))
+    start_queued_after([response], state)
+  end
 
   # Answers `messages` and starts the next queued prompt, if any.
   defp start_queued_after(messages, state) do
@@ -2739,6 +2834,21 @@ defmodule Arbor.ACP.Adapters.Pi do
 
       :empty ->
         inbound_messages(messages, state)
+    end
+  end
+
+  # Sends the read-only `get_state` whose reply confirms a handled turn
+  # (PromptFlow.handled_confirmed?/2). If it cannot be sent, the turn ends now.
+  defp confirm_handled(field, state) when field in [:pending_prompt, :aborted_turn] do
+    {id, request, state} = rpc(state, RPC.method(:get_state))
+    state = Map.update!(state, field, &Map.put(&1, :handled_probe, id))
+    data = RPC.line(request)
+
+    cond do
+      not state.managed? -> {:skip_and_write, data, state}
+      write_managed(data, state) == :ok -> {:skip, state}
+      field == :pending_prompt -> settle_prompt(state)
+      true -> finish_aborted_turn(state)
     end
   end
 
@@ -3246,26 +3356,9 @@ defmodule Arbor.ACP.Adapters.Pi do
     )
   end
 
-  defp auth_error?(message) do
-    text = message |> to_string() |> String.downcase()
-
-    Enum.any?(
-      [
-        "api key",
-        "apikey",
-        "missing key",
-        "no key",
-        "not configured",
-        "unauthorized",
-        "authentication",
-        "permission denied",
-        "forbidden",
-        "401",
-        "403"
-      ],
-      &String.contains?(text, &1)
-    )
-  end
+  # The same narrow patterns as a failed prompt: a 403, "forbidden", a
+  # quota or "not configured" is not a login problem.
+  defp auth_error?(reason), do: PromptError.from_reason(reason).auth?
 
   defp truthy?(value), do: value in [true, "true", 1, "1"]
   defp blank_to_nil(""), do: nil

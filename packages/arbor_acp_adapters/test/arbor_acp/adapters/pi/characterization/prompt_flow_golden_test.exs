@@ -36,8 +36,23 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
       `:no_active_pi_session` until a new session respawns the process,
       and a buffered partial frame at exit being dropped;
     * `session/close` and `shutdown` discarding the active prompt and queue
-      silently while the `msg-N` counter keeps counting, and unrelated
-      adapter messages being skipped.
+      silently while the `msg-N` counter keeps counting, a later prompt for
+      the closed session failing with `-32602` until a new session opens,
+      and unrelated adapter messages being skipped;
+    * a prompt Pi answers with `disposition: "handled"` and no `agent_start`
+      before the reply to the `get_state` the adapter then sends
+      (an extension command) settling at that reply with `end_turn`, or
+      `cancelled` after a `session/cancel`, and starting the next queued
+      prompt; the same replies releasing a turn a setup aborted; and a
+      `handled` reply before or after `agent_start` waiting for
+      `agent_settled`;
+    * a failed turn (an assistant `message_end` with `stopReason: "error"`,
+      an `auto_retry_end` with `success: false`, a failed or aborted
+      non-manual `compaction_end`) answering with `-32603` and the
+      provider's message (`429: <message>`, `(after N retries)`), or
+      `-32000` with the auth methods for a rejected credential; a later
+      successful `message_end` clearing the failure; a cancel still
+      answering `cancelled`; and the next queued prompt starting.
 
   Stream-event conversion is characterized by the stream_events area and
   slash-command expansion by the slash_commands area.
@@ -45,6 +60,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
   Mutation check (2026-09-20): changing the settled `stopReason` for a
   cancel-requested prompt from `"cancelled"` to `"end_turn"` fails
   `cancel_with_active_prompt_settles_as_cancelled`.
+
+  Mutation check (2026-12-08): settling on a `handled` reply even after
+  `agent_start` fails `handled_reply_after_agent_start_waits_for_agent_settled`;
+  keeping the failure after a normal `message_end` fails
+  `a_retry_that_recovers_clears_the_failure`; answering a recorded failure
+  before a requested cancel fails `a_cancelled_failed_turn_answers_cancelled`.
 
   To regenerate a fixture after an intentional behavior change, run the test
   with `PI_GOLDEN=update mix test <this file>[:line]`; that run rewrites the
@@ -310,6 +331,466 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
     end
   end
 
+  describe "prompts Pi handles without a model run" do
+    test "handled_prompt_settles_with_end_turn_and_starts_the_queued_prompt" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext go"),
+            Flows.prompt(3, "second"),
+            {:note,
+             "An extension command consumed the input: Pi sends no agent_start and no agent_settled"},
+            Flows.prompt_reply("handled"),
+            {:note, "The get_state round trip shows that no run started: the turn is over"},
+            {:respond, "get_state", Flows.state_data()},
+            Flows.prompt_reply("started"),
+            Flows.agent_start(),
+            Flows.text_delta("two"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_prompt_settles_with_end_turn_and_starts_the_queued_prompt",
+          steps
+        )
+
+      assert %{
+               step: %{kind: :inbound, message: %{"data" => %{"disposition" => "handled"}}},
+               result: %{tag: :skip_and_write, writes: [%{"type" => "get_state"}]}
+             } = Enum.at(transcript, 10)
+
+      assert %{
+               tag: :messages_and_write,
+               messages: [
+                 %{"id" => 2, "result" => %{"stopReason" => "end_turn", "usage" => %{}}},
+                 _starting,
+                 _queue_info
+               ],
+               writes: [%{"type" => "prompt", "id" => "msg-2", "message" => "second"}]
+             } = Enum.at(transcript, 12).result
+
+      assert [
+               %{"id" => 2, "result" => %{"stopReason" => "end_turn"}},
+               %{
+                 "id" => 3,
+                 "result" => %{
+                   "stopReason" => "end_turn",
+                   "_meta" => %{"ex_mcp" => %{"text" => "two"}}
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+    end
+
+    test "handled_reply_after_agent_start_waits_for_agent_settled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext run"),
+            {:note, "The extension command started a model run of its own"},
+            Flows.agent_start(),
+            Flows.prompt_reply("handled"),
+            Flows.text_delta("ran"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_reply_after_agent_start_waits_for_agent_settled",
+          steps
+        )
+
+      assert %{
+               step: %{kind: :inbound, message: %{"data" => %{"disposition" => "handled"}}},
+               result: %{tag: :skip}
+             } = Enum.at(transcript, 10)
+
+      assert [
+               %{
+                 "id" => 2,
+                 "result" => %{
+                   "stopReason" => "end_turn",
+                   "_meta" => %{"ex_mcp" => %{"text" => "ran"}}
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+
+      assert %{messages: [%{"id" => 2}]} = PiGolden.last_result(transcript)
+    end
+
+    test "handled_reply_before_agent_start_waits_for_agent_settled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext run"),
+            {:note,
+             "The extension command started a run it did not wait for: Pi answers the " <>
+               "prompt before that run's agent_start"},
+            Flows.prompt_reply("handled"),
+            Flows.agent_start(),
+            {:respond, "get_state", Flows.state_data()},
+            Flows.text_delta("ran"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_reply_before_agent_start_waits_for_agent_settled",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "result" => %{
+                   "stopReason" => "end_turn",
+                   "_meta" => %{"ex_mcp" => %{"text" => "ran"}}
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+
+      assert %{messages: [%{"id" => 2}]} = PiGolden.last_result(transcript)
+    end
+
+    test "handled_prompt_cancelled_before_the_reply_answers_cancelled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext wait"),
+            Flows.cancel(),
+            Flows.prompt_reply("handled"),
+            {:respond, "get_state", Flows.state_data()},
+            Flows.prompt(3, "next")
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "handled_prompt_cancelled_before_the_reply_answers_cancelled",
+          steps
+        )
+
+      assert [%{"id" => 2, "result" => %{"stopReason" => "cancelled"}}] =
+               responses(transcript) |> Enum.drop(1)
+
+      assert %{writes: [%{"type" => "prompt", "message" => "next"}]} =
+               PiGolden.last_result(transcript)
+    end
+
+    test "a_setup_during_the_handled_check_still_releases_the_turn" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext noop"),
+            Flows.prompt_reply("handled"),
+            {:note, "A setup answers the prompt as cancelled while the get_state check is out"},
+            Flows.session_new(3),
+            {:respond, "new_session", %{}},
+            {:respond, "get_state", Flows.state_data()},
+            {:respond, "get_available_models", %{"models" => Flows.models()}},
+            {:respond, "get_available_thinking_levels", %{"levels" => ~w(off low medium high)}},
+            {:respond, "get_commands", %{"commands" => []}},
+            {:note, "The check's reply still ends the turn, so the next prompt is written"},
+            {:inbound,
+             fn transcript ->
+               # Writes: the session open's get_state, the check, the setup's.
+               check =
+                 for(%{"type" => "get_state", "id" => id} <- PiGolden.writes(transcript), do: id)
+                 |> Enum.at(-2)
+
+               %{
+                 "type" => "response",
+                 "id" => check,
+                 "command" => "get_state",
+                 "success" => true,
+                 "data" => Flows.state_data()
+               }
+             end},
+            Flows.prompt(4, "after")
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "a_setup_during_the_handled_check_still_releases_the_turn",
+          steps
+        )
+
+      assert %{writes: [%{"type" => "prompt", "message" => "after"}]} =
+               PiGolden.last_result(transcript)
+    end
+
+    test "handled_reply_releases_the_turn_a_setup_aborted" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "/ext wait"),
+            {:note, "The setup answers the prompt as cancelled; its turn still holds the queue"},
+            Flows.session_new(3),
+            {:respond, "new_session", %{}},
+            {:respond, "get_state", Flows.state_data()},
+            {:respond, "get_available_models", %{"models" => Flows.models()}},
+            {:respond, "get_available_thinking_levels", %{"levels" => ~w(off low medium high)}},
+            {:respond, "get_commands", %{"commands" => []}},
+            Flows.prompt(4, "after"),
+            {:respond, "prompt", %{"disposition" => "handled"}},
+            {:respond, "get_state", Flows.state_data()}
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "handled_reply_releases_the_turn_a_setup_aborted", steps)
+
+      assert ["/ext wait", "after"] =
+               for(
+                 %{"type" => "prompt", "message" => message} <- PiGolden.writes(transcript),
+                 do: message
+               )
+
+      assert %{
+               tag: :messages_and_write,
+               writes: [%{"type" => "prompt", "id" => "msg-2", "message" => "after"}]
+             } = PiGolden.last_result(transcript)
+    end
+  end
+
+  describe "failed turns" do
+    test "provider_error_fails_the_turn_with_the_provider_message" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "first"),
+            Flows.prompt(3, "second"),
+            Flows.text_delta("Partial answer"),
+            Flows.message_end("error", ~s(429 {"error":{"message":"rate limited"}})),
+            Flows.agent_end(),
+            Flows.agent_settled(),
+            {:note, "The failure does not leak into the queued prompt"},
+            Flows.message_end("stop"),
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "provider_error_fails_the_turn_with_the_provider_message",
+          steps
+        )
+
+      assert [
+               %{"id" => 2, "error" => %{"code" => -32_603, "message" => "429: rate limited"}},
+               %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}
+             ] = responses(transcript) |> Enum.drop(1)
+
+      refute Map.has_key?(hd(responses(transcript) |> Enum.drop(1))["error"], "data")
+      assert "Partial answer" in chunk_texts(transcript)
+    end
+
+    test "authentication_failure_in_a_turn_asks_for_login_with_the_provider_message" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "hello"),
+            Flows.message_end(
+              "error",
+              ~s(401: {"error":{"message":"Your authentication token is invalid."}})
+            ),
+            Flows.agent_end(),
+            Flows.agent_settled(),
+            Flows.prompt(3, "again"),
+            Flows.message_end("error", "403 Forbidden: Extra usage billing is required"),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "authentication_failure_in_a_turn_asks_for_login_with_the_provider_message",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "error" => %{
+                   "code" => -32_000,
+                   "message" => "401: Your authentication token is invalid.",
+                   "data" => %{"authMethods" => [%{"id" => "pi_terminal_login"}]}
+                 }
+               },
+               %{
+                 "id" => 3,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "403 Forbidden: Extra usage billing is required"
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+    end
+
+    test "a_retry_that_recovers_clears_the_failure" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "hello"),
+            Flows.message_end("error", "503 Service unavailable"),
+            {:inbound, %{"type" => "auto_retry_start", "attempt" => 1, "maxAttempts" => 3}},
+            Flows.text_delta("recovered"),
+            Flows.message_end("stop"),
+            {:inbound, %{"type" => "auto_retry_end", "attempt" => 1, "success" => true}},
+            Flows.agent_end(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "a_retry_that_recovers_clears_the_failure", steps)
+
+      assert [%{"id" => 2, "result" => %{"stopReason" => "end_turn"}}] =
+               responses(transcript) |> Enum.drop(1)
+
+      assert "Retry finished, resuming." in chunk_texts(transcript)
+    end
+
+    test "retries_that_give_up_fail_with_the_final_error_and_the_retry_count" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "first"),
+            Flows.prompt(3, "second"),
+            Flows.message_end("error", "overloaded"),
+            {:inbound,
+             %{
+               "type" => "auto_retry_end",
+               "attempt" => 3,
+               "success" => false,
+               "finalError" => "Provider unavailable"
+             }},
+            Flows.agent_end(),
+            {:note, "A failed prompt still starts the next queued prompt"},
+            Flows.agent_settled(),
+            Flows.message_end("error", ~s(503 {"message":"Service unavailable"})),
+            {:inbound, %{"type" => "auto_retry_end", "attempt" => 1, "success" => false}},
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "retries_that_give_up_fail_with_the_final_error_and_the_retry_count",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "Provider unavailable (after 3 retries)"
+                 }
+               },
+               %{
+                 "id" => 3,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "503: Service unavailable (after 1 retry)"
+                 }
+               }
+             ] = responses(transcript) |> Enum.drop(1)
+
+      refute "Retry finished, resuming." in chunk_texts(transcript)
+      assert "Starting queued message. (0 remaining)" in chunk_texts(transcript)
+    end
+
+    test "failed_automatic_compaction_fails_the_turn_and_manual_compaction_does_not" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "overflow"),
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "overflow",
+               "aborted" => false,
+               "willRetry" => false,
+               "errorMessage" => "Context overflow recovery failed: summary too long"
+             }},
+            Flows.agent_settled(),
+            Flows.prompt(3, "threshold"),
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "threshold",
+               "aborted" => true,
+               "willRetry" => false
+             }},
+            Flows.agent_settled(),
+            Flows.prompt(4, "manual"),
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "manual",
+               "aborted" => false,
+               "willRetry" => false,
+               "errorMessage" => "Compaction failed: busy"
+             }},
+            {:inbound,
+             %{
+               "type" => "compaction_end",
+               "reason" => "threshold",
+               "result" => %{"summary" => "s", "tokensBefore" => 10},
+               "aborted" => false,
+               "willRetry" => false
+             }},
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(
+          @area,
+          "failed_automatic_compaction_fails_the_turn_and_manual_compaction_does_not",
+          steps
+        )
+
+      assert [
+               %{
+                 "id" => 2,
+                 "error" => %{
+                   "code" => -32_603,
+                   "message" => "Context overflow recovery failed: summary too long"
+                 }
+               },
+               %{
+                 "id" => 3,
+                 "error" => %{"code" => -32_603, "message" => "Compaction was cancelled."}
+               },
+               %{"id" => 4, "result" => %{"stopReason" => "end_turn"}}
+             ] = responses(transcript) |> Enum.drop(1)
+    end
+
+    test "a_cancelled_failed_turn_answers_cancelled" do
+      steps =
+        Flows.open_session(1) ++
+          [
+            Flows.prompt(2, "hello"),
+            Flows.message_end("error", "500 Internal server error"),
+            Flows.cancel(),
+            Flows.agent_settled()
+          ]
+
+      transcript =
+        PiGolden.assert_golden(@area, "a_cancelled_failed_turn_answers_cancelled", steps)
+
+      assert [%{"id" => 2, "result" => %{"stopReason" => "cancelled"}}] =
+               responses(transcript) |> Enum.drop(1)
+    end
+  end
+
   describe "steering and follow-up" do
     test "steering_slash_command_get_set_and_usage" do
       steps =
@@ -567,8 +1048,13 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
             Flows.prompt(3, "queued"),
             close_session(4),
             Flows.agent_settled(),
+            {:note, "Pi still runs the closed session, but a prompt for it is refused"},
+            Flows.prompt(5, "stale")
+          ] ++
+          Flows.open_session(6) ++
+          [
             {:note, "The prompt counter is not reset by close"},
-            Flows.prompt(5, "fresh"),
+            Flows.prompt(7, "fresh"),
             Flows.agent_settled()
           ]
 
@@ -579,8 +1065,12 @@ defmodule Arbor.ACP.Adapters.Pi.PromptFlowGoldenTest do
                %{"id" => 1},
                %{"id" => 2, "result" => %{"stopReason" => "cancelled"}},
                %{"id" => 3, "result" => %{"stopReason" => "cancelled"}},
-               %{"id" => 5}
+               %{"id" => 5, "error" => %{"code" => -32_602}},
+               %{"id" => 6},
+               %{"id" => 7, "result" => %{"stopReason" => "end_turn"}}
              ] = responses(transcript)
+
+      refute Enum.any?(PiGolden.writes(transcript), &(&1["message"] == "stale"))
 
       assert %{"id" => "msg-2", "message" => "fresh"} =
                transcript |> PiGolden.writes() |> List.last()

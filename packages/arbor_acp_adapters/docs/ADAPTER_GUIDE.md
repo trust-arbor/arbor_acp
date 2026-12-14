@@ -216,7 +216,35 @@ exclusive native ownership.
 `Pi` owns a managed subprocess for each loaded or resumed session and completes
 prompts at Pi's `agent_settled` boundary. The implementation requires Pi 0.80.4
 or newer for that event; the credential-free CLI suite records its reviewed
-version separately. Thinking levels and models come from session configuration.
+version separately. A prompt that Pi 1.x answers with `disposition: "handled"`
+(an extension command or `input` handler consumed it) and that started no model
+run completes with `end_turn` at that reply, since Pi then sends no
+`agent_settled`.
+
+A turn that fails (a provider error on the assistant message, automatic
+retries that give up, or an automatic compaction that fails or is aborted) is
+answered with a JSON-RPC error carrying the provider's message: a
+`429 {json}` body becomes `429: <message>`, the text is capped at 4,000
+characters, and exhausted retries add `(after N retries)`. A later successful
+message in the same turn clears the failure, since a retry recovered. A
+missing or rejected credential (401, "unauthorized", "authentication failed",
+an invalid, expired or missing API key, token or credentials) is
+AUTH_REQUIRED (`-32000`) with the adapter's auth methods; anything else,
+including 403, quota and permission errors, is `-32603`. A prompt Pi refuses
+is classified the same way. A cancelled prompt still answers `cancelled`, and
+the next queued prompt starts after a failed one.
+
+The adapter serves one session at a time, the one its Pi process is on. A
+`session/prompt`, `session/set_mode`, `session/set_model` or
+`session/set_config_option` that names any other session (one a later
+`session/new`, `session/load` or `session/resume` replaced, a closed one, or
+one never loaded) fails with "Session <id> is not loaded" before anything is
+written to Pi; load or resume that session first. The prompt answers `-32602`
+(invalid params), as does `session/set_config_option`; the bridge answers
+`session/set_mode` and `session/set_model` adapter errors with `-32603`. A
+request without a `sessionId` uses the current session.
+
+Thinking levels and models come from session configuration.
 Pi 0.81.0 and newer report the thinking levels the selected model supports; with
 Pi 0.80.x, which lacks that command, the adapter offers the static levels
 (`off` through `xhigh`).
