@@ -512,7 +512,7 @@ defmodule Arbor.ACP.CompatTest do
     test "tracks the full catalog baseline and all adapter reference repositories" do
       assert {:ok, manifest} = ACPCompat.load_manifest()
       assert length(manifest["catalog"]["agents"]) == 56
-      assert length(manifest["registry"]["agents"]) == 47
+      assert length(manifest["registry"]["agents"]) == 46
 
       repositories = Enum.map(manifest["adapterUpstreams"], & &1["repository"])
 
