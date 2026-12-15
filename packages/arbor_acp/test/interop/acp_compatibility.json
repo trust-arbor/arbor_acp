@@ -3,6 +3,7 @@
   "catalog": {
     "source": "https://agentclientprotocol.com/get-started/agents.md",
     "agents": [
+      "AgentPark",
       "AgentPool",
       "Ante",
       "Augment Code",
@@ -78,7 +79,7 @@
       },
       {
         "id": "autohand",
-        "version": "0.9.14"
+        "version": "0.9.15"
       },
       {
         "id": "bob",
@@ -98,7 +99,7 @@
       },
       {
         "id": "codex-acp",
-        "version": "2.15.0"
+        "version": "2.16.0"
       },
       {
         "id": "cortex-code",
@@ -114,7 +115,7 @@
       },
       {
         "id": "cursor",
-        "version": "2026.12.10"
+        "version": "2026.12.14"
       },
       {
         "id": "deepagents",
@@ -122,7 +123,7 @@
       },
       {
         "id": "devin",
-        "version": "3000.17.16"
+        "version": "3000.17.20"
       },
       {
         "id": "dimcode",
@@ -146,7 +147,7 @@
       },
       {
         "id": "github-copilot-cli",
-        "version": "1.0.125"
+        "version": "1.0.126"
       },
       {
         "id": "gitlab-duo",
@@ -162,7 +163,7 @@
       },
       {
         "id": "grok-build",
-        "version": "1.0.112"
+        "version": "1.0.113"
       },
       {
         "id": "harn",
@@ -170,7 +171,7 @@
       },
       {
         "id": "junie",
-        "version": "4289.3.0"
+        "version": "4289.5.0"
       },
       {
         "id": "kilo",
@@ -178,7 +179,7 @@
       },
       {
         "id": "kimchi",
-        "version": "1.59.0"
+        "version": "1.60.0"
       },
       {
         "id": "kimi",
@@ -190,7 +191,7 @@
       },
       {
         "id": "kiro",
-        "version": "3.10.2"
+        "version": "3.10.3"
       },
       {
         "id": "minimax-code",
@@ -230,7 +231,7 @@
       },
       {
         "id": "qoder",
-        "version": "1.1.111"
+        "version": "1.1.112"
       },
       {
         "id": "qwen-code",
@@ -256,21 +257,21 @@
       "adapter": "Arbor.ACP.Adapters.ClaudeSDK",
       "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
       "branch": "main",
-      "commit": "070be765caac5ae9ef87dc56781787704ab458e9"
+      "commit": "9aa5619b94537667ec7499b93d25c61b9a077cfa"
     },
     {
       "id": "codex-acp",
       "adapter": "Arbor.ACP.Adapters.Codex",
       "repository": "https://github.com/agentclientprotocol/codex-acp",
       "branch": "main",
-      "commit": "0c127414285a873f11a606674ab594916c1e9ea1"
+      "commit": "c88eb34f4ca952d168175ed4edbd5eefde378176"
     },
     {
       "id": "pi-acp",
       "adapter": "Arbor.ACP.Adapters.Pi",
       "repository": "https://github.com/svkozak/pi-acp",
       "branch": "main",
-      "commit": "4814081038edbdc1b5076a6c4069d4a34d3ab62e"
+      "commit": "6c1347f8b197e4168cac7c50deb4a46b9a355159"
     },
     {
       "id": "zcode",

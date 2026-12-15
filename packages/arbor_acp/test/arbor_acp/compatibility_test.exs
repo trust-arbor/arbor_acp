@@ -332,6 +332,41 @@ defmodule Arbor.ACP.CompatTest do
     end
   end
 
+  test "duplicate remote registry ids cannot mask drift" do
+    agents = @manifest["registry"]["agents"]
+
+    assert {:error, :invalid_registry_agent} =
+             ACPCompat.registry_snapshot(%{"agents" => agents ++ agents})
+  end
+
+  test "only forward registry bumps alone are report-only" do
+    snapshots = %{
+      catalog: @manifest["catalog"]["agents"],
+      registry: [
+        %{"id" => "agent-one", "version" => "1.0.1"},
+        %{"id" => "agent-two", "version" => "2.1.0"}
+      ],
+      upstreams: %{"reference-adapter" => @sha_a}
+    }
+
+    report = %{errors: [], drift: ACPCompat.compare(@manifest, snapshots)}
+    refute ACPCompat.blocking?(report)
+    assert ACPCompat.format_report(report) =~ "report-only"
+    assert ACPCompat.format_report(report) =~ "1.0.1"
+    assert ACPCompat.blocking?(%{report | errors: [%{"source" => "catalog"}]})
+
+    for changed <- [
+          %{snapshots | catalog: []},
+          %{snapshots | upstreams: %{"reference-adapter" => @sha_b}},
+          %{snapshots | registry: tl(snapshots.registry)},
+          %{snapshots | registry: [%{"id" => "new", "version" => "1.0.0"} | snapshots.registry]},
+          put_in(snapshots, [:registry, Access.at(0), "version"], "0.9.0"),
+          put_in(snapshots, [:registry, Access.at(0), "version"], "invalid")
+        ] do
+      assert ACPCompat.blocking?(%{report | drift: ACPCompat.compare(@manifest, changed)})
+    end
+  end
+
   describe "check_remote/2" do
     test "fetches all source types through the injected HTTP client" do
       parent = self()
@@ -511,7 +546,7 @@ defmodule Arbor.ACP.CompatTest do
   describe "checked-in manifest" do
     test "tracks the full catalog baseline and all adapter reference repositories" do
       assert {:ok, manifest} = ACPCompat.load_manifest()
-      assert length(manifest["catalog"]["agents"]) == 56
+      assert length(manifest["catalog"]["agents"]) == 57
       assert length(manifest["registry"]["agents"]) == 46
 
       repositories = Enum.map(manifest["adapterUpstreams"], & &1["repository"])
