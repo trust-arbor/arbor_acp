@@ -34,6 +34,7 @@ defmodule Arbor.ACP.Adapters.Codex.Protocol do
     thread_start: "thread/start",
     thread_resume: "thread/resume",
     thread_read: "thread/read",
+    thread_terminals: "thread/backgroundTerminals/list",
     thread_turns_list: "thread/turns/list",
     thread_list: "thread/list",
     thread_unsubscribe: "thread/unsubscribe",

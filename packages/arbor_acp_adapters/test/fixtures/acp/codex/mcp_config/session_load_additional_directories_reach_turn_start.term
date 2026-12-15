@@ -83,6 +83,32 @@
       writes: [
         %{
           "id" => 3,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-abc"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 3,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-abc",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 4,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -105,7 +131,7 @@
     step: %{
       kind: :inbound,
       message: %{
-        "id" => 3,
+        "id" => 4,
         "result" => %{
           "model" => "gpt-5",
           "thread" => %{
@@ -290,7 +316,7 @@
       tag: :ok,
       writes: [
         %{
-          "id" => 4,
+          "id" => 5,
           "method" => "turn/start",
           "params" => %{
             "approvalPolicy" => "on-request",

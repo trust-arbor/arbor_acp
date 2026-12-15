@@ -295,6 +295,32 @@
       writes: [
         %{
           "id" => 5,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-1"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 5,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-1",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 6,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -317,7 +343,7 @@
     step: %{
       kind: :inbound,
       message: %{
-        "id" => 5,
+        "id" => 6,
         "result" => %{
           "model" => "gpt-5",
           "thread" => %{"cwd" => "/tmp/project", "id" => "thread-1", "turns" => []}

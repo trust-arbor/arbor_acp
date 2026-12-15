@@ -30,6 +30,140 @@ defmodule Arbor.ACP.Adapters.CodexTest do
     end
   end
 
+  describe "session reopen safety" do
+    test "only omit a matching provider and keep explicit overrides", %{state: state} do
+      for method <- ["session/load", "session/resume"], saved <- ["openai", "other"] do
+        msg = %{
+          "method" => method,
+          "id" => 42,
+          "params" => %{"sessionId" => "t", "cwd" => "/tmp/project"}
+        }
+
+        assert {:ok, data, pending} = Codex.translate_outbound(msg, state)
+        assert %{"method" => "thread/read", "params" => %{"includeTurns" => false}} = decode(data)
+
+        assert {:skip_and_write, resume, _} =
+                 reply_to(data, pending, %{"thread" => %{"id" => "t", "modelProvider" => saved}})
+
+        wire = decode(resume)
+        assert wire["method"] == "thread/resume"
+        assert Map.has_key?(wire["params"], "modelProvider") == (saved != "openai")
+
+        explicit =
+          put_in(msg, ["params", "_meta"], %{
+            "arbor.acp.codex" => %{"params" => %{"modelProvider" => "custom"}}
+          })
+
+        assert {:ok, data, _} = Codex.translate_outbound(explicit, state)
+        assert decode(data)["params"]["modelProvider"] == "custom"
+      end
+    end
+
+    test "strip a redundant nested provider without dropping other settings", %{state: state} do
+      opts =
+        Keyword.put(state.opts, :codex_config, %{
+          "model_provider" => "custom",
+          "persist_history" => true
+        })
+
+      msg = %{
+        "method" => "session/load",
+        "id" => 42,
+        "params" => %{"sessionId" => "t", "cwd" => "/tmp/project"}
+      }
+
+      assert {:ok, data, state} = Codex.translate_outbound(msg, %{state | opts: opts})
+
+      assert {:skip_and_write, resume, _} =
+               reply_to(data, state, %{"thread" => %{"id" => "t", "modelProvider" => "custom"}})
+
+      wire = decode(resume)["params"]
+      refute Map.has_key?(wire, "modelProvider")
+      refute Map.has_key?(wire["config"], "model_provider")
+      assert wire["config"]["persist_history"]
+    end
+
+    test "MCP refresh refuses active work, concurrent prompts and background terminals", %{
+      state: state
+    } do
+      state = start_live_thread(state, "t", "/tmp/project")
+      busy = put_in(state.sessions["t"][:turn_id], "turn")
+      assert {:error, _, _} = Codex.translate_outbound(refresh_request(), busy)
+      child = %{thread: %{"parentThreadId" => "t"}, turn_id: "child-turn"}
+
+      assert {:error, _, _} =
+               Codex.translate_outbound(refresh_request(), put_in(state.sessions["child"], child))
+
+      assert {:ok, data, state} = Codex.translate_outbound(refresh_request(), state)
+
+      for method <- ["session/load", "session/prompt", "session/resume"] do
+        assert {:error, "Codex session reopen already in progress", _} =
+                 Codex.translate_outbound(%{refresh_request() | "method" => method}, state)
+      end
+
+      assert {:messages, [%{"id" => 42, "error" => %{"code" => -32_602}}], _} =
+               reply_to(data, state, saved_thread("active"))
+
+      assert {:skip_and_write, terminals, state} = reply_to(data, state, saved_thread("idle"))
+      assert decode(terminals)["method"] == "thread/backgroundTerminals/list"
+
+      assert {:messages, [%{"id" => 42, "error" => %{"code" => -32_602}}], state} =
+               reply_to(terminals, state, %{"data" => [%{}]})
+
+      assert state.sessions["t"]
+      assert state.pending_requests == %{}
+    end
+
+    test "a resume response alone cannot confirm MCP replacement", %{state: state} do
+      state = start_live_thread(state, "t", "/tmp/project")
+      {:ok, read, state} = Codex.translate_outbound(refresh_request(), state)
+      {:skip_and_write, terminals, state} = reply_to(read, state, saved_thread("idle"))
+      {:skip_and_write, history, state} = reply_to(terminals, state, %{"data" => []})
+      {:skip_and_write, detach, state} = reply_to(history, state, %{"data" => []})
+      assert decode(detach)["method"] == "thread/unsubscribe"
+      {:skip_and_write, resume, state} = reply_to(detach, state, %{"status" => "unsubscribed"})
+
+      assert {:messages, [%{"id" => 42, "error" => %{"code" => -32_602}}], _} =
+               reply_to(resume, state, saved_thread("idle"))
+
+      failure = %{
+        "id" => decode(resume)["id"],
+        "error" => %{"code" => -32600, "message" => "failed"}
+      }
+
+      assert {:messages, [%{"id" => 42, "error" => _}], state} =
+               Codex.translate_inbound(Jason.encode!(failure), state)
+
+      refute state.sessions["t"]
+      assert state.pending_requests == %{}
+    end
+
+    defp saved_thread(status),
+      do: %{"thread" => %{"id" => "t", "path" => "rollout", "status" => %{"type" => status}}}
+
+    defp refresh_request do
+      server = %{
+        "type" => "http",
+        "name" => "demo",
+        "url" => "http://localhost/mcp",
+        "headers" => []
+      }
+
+      %{
+        "method" => "session/load",
+        "id" => 42,
+        "params" => %{"sessionId" => "t", "cwd" => "/tmp/project", "mcpServers" => [server]}
+      }
+    end
+
+    defp reply_to(data, state, result),
+      do:
+        Codex.translate_inbound(
+          Jason.encode!(%{"id" => decode(data)["id"], "result" => result}),
+          state
+        )
+  end
+
   describe "static adapter metadata" do
     test "returns codex app-server command" do
       assert {"codex", ["app-server"]} = Codex.command([])
@@ -776,7 +910,14 @@ defmodule Arbor.ACP.Adapters.CodexTest do
         }
 
         assert {:ok, data, state} = Codex.translate_outbound(request, state)
+        assert decode(data)["method"] == "thread/read"
         error = %{"code" => -32_603, "message" => "no rollout found for thread id #{session_id}"}
+
+        assert {:skip_and_write, data, state} =
+                 Codex.translate_inbound(
+                   Jason.encode!(%{"id" => decode(data)["id"], "error" => error}),
+                   state
+                 )
 
         assert {:messages, [response], state} =
                  Codex.translate_inbound(
