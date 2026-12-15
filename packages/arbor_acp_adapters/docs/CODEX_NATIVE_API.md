@@ -9,6 +9,26 @@ app-server schema. There is no method allowlist: new methods work with the
 existing native API when the installed Codex version supports them. Experimental
 features still require their initialization capability flags.
 
+## Reopening an ACP session
+
+On `session/load` and `session/resume`, the adapter reads saved thread metadata
+without turns before restoring a cold session. Matching providers let Codex
+restore the saved model and reasoning effort. Explicit model and effort overrides
+take precedence. If the saved provider is unknown or different, the adapter
+requests the current provider and Codex may use its defaults.
+
+Supply the full client MCP server list on each reopen. An omitted or empty list
+clears previous client servers. A loaded thread needs to be idle and saved before
+Codex can reload the tools. Finish active work and stop background terminals
+before retrying. An unsaved thread may require a new session. A failed resume
+after detaching requires another load before prompting.
+
+Configuring `:authorize_mcp_server` or `:trusted_mcp_servers` enables
+`experimentalApi` for Codex's background-terminal check by default. If you
+provide `:native_initialize_params`, include `"capabilities" => %{"experimentalApi" => true}`
+to support live server replacement. The adapter rejects a refresh when it
+cannot verify that the thread is safe to detach or that Codex unloaded it.
+
 ## Exclusive native connections
 
 ```elixir

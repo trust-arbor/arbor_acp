@@ -473,7 +473,9 @@ defmodule Arbor.ACP.Adapters.BridgeFailedWriteTest do
       failed: {route, %{"cwd" => ctx.dir, "sessionId" => @huge}},
       late: fn state -> [codex_thread(state.next_id, "late-thread")] end,
       next: {route, %{"cwd" => ctx.dir, "sessionId" => "thread-1"}},
-      reply: fn state -> [codex_thread(state.next_id, "thread-1")] end
+      reply: fn state ->
+        [codex_thread(state.next_id, "thread-1"), codex_thread(state.next_id + 1, "thread-1")]
+      end
     })
   end
 

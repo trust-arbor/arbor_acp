@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.0-rc.8 — 2026-12-14
+
 - Track ACP TypeScript SDK 2.15.0 (was 2.12.0) as the reviewed interoperability baseline. The optional `session/set_title` method is now stable. ArborACP does not advertise it. Session rewind and quota URLs remain experimental. The stable v1 schema also adds the optional `auth/status` request and `auth/status_update` notification (behind the agent's `auth.status` capability), which ArborACP does not implement yet, and a `speed` config option category, which it already accepts because categories are open strings. It now also says that an agent MUST (was SHOULD) answer a cancelled prompt with the `cancelled` stop reason; see the fix below. The unstable schemas add quota status methods and the `-32003` quota-exceeded error code.
 - Fix: `Arbor.ACP.Agent` answers a prompt the client cancelled with the `cancelled` stop reason in every case, as ACP v1 now requires. With a handler that implements `handle_cancel/3`, a prompt whose turn failed or timed out after the cancel, or whose handler process exited during `handle_cancel/3`, was answered with a JSON-RPC error, and a stop reason the handler gave after the cancel, such as `end_turn`, was sent as is. These now become `cancelled`; other fields of a response map, such as usage, are kept. Handlers without `handle_cancel/3` are unchanged. Also fixed: a prompt answered while its `handle_cancel/3` still ran kept that callback, so a `$/cancel_request` for its id, or a handler exit, answered the same id a second time with an error; and when the handler process exited during `handle_cancel/3`, the prompt stayed open and was answered again when it timed out.
 

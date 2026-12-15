@@ -1109,11 +1109,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "mcpServers" => []
              }
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "app-server v2 history items are camelCase (agentMessage); they replay as agent_message_chunk exactly like the legacy agent_message spelling"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{"id" => "thread-abc", "cwd" => "/tmp/project"},
@@ -1165,11 +1166,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "mcpServers" => []
              }
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "The resume result carries the newest page (newest first) and a backwards cursor, so older turns are paged with thread/turns/list before anything is replayed"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1186,12 +1188,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
            }},
           {:inbound,
            %{
-             "id" => 4,
+             "id" => 5,
              "result" => %{"data" => [load_turn("turn-1", "middle")], "nextCursor" => "cur-0"}
            }},
           {:inbound,
            %{
-             "id" => 5,
+             "id" => 6,
              "result" => %{"data" => [load_turn("turn-0", "oldest")], "nextCursor" => nil}
            }}
         ]
@@ -1200,7 +1202,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
 
     assert [
              %{
-               "id" => 4,
+               "id" => 5,
                "method" => "thread/turns/list",
                "params" => %{
                  "cursor" => "cur-1",
@@ -1210,7 +1212,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                  "threadId" => "thread-abc"
                }
              },
-             %{"id" => 5, "method" => "thread/turns/list", "params" => %{"cursor" => "cur-0"}}
+             %{"id" => 6, "method" => "thread/turns/list", "params" => %{"cursor" => "cur-0"}}
            ] =
              transcript
              |> CodexGolden.writes()
@@ -1259,9 +1261,10 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "mcpServers" => []
              }
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{"id" => "thread-abc", "cwd" => "/tmp/project"},
@@ -1274,7 +1277,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
           {:note,
            "An app-server without thread/turns/list answers with an error; the load still succeeds with the initial page, in chronological order"},
           {:inbound,
-           %{"id" => 4, "error" => %{"code" => -32_601, "message" => "Method not found"}}}
+           %{"id" => 5, "error" => %{"code" => -32_601, "message" => "Method not found"}}}
         ]
 
     transcript =
@@ -1305,9 +1308,10 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "mcpServers" => []
              }
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{"id" => "thread-abc", "cwd" => "/tmp/project"},
@@ -1322,7 +1326,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
            "A page that hands back a cursor already followed ends paging with what was read"},
           {:inbound,
            %{
-             "id" => 4,
+             "id" => 5,
              "result" => %{"data" => [load_turn("turn-1", "middle")], "nextCursor" => "cur-1"}
            }}
         ]
@@ -1419,9 +1423,10 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "modeId" => "read-only"
              }
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1454,11 +1459,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 13,
              "params" => %{"sessionId" => "thread-abc", "cwd" => "/tmp/project"}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "resume sends excludeTurns, so a backwards cursor on the reply is ignored: only the returned page is replayed and thread/turns/list is never requested"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1502,11 +1508,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 13,
              "params" => %{"sessionId" => "thread-abc", "cwd" => "/tmp/project"}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "resume shares the thread/resume reply handler with load: history returned despite excludeTurns is replayed before the result"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1587,9 +1594,10 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 12,
              "params" => %{"sessionId" => "thread-abc", "cwd" => "/tmp/other", "mcpServers" => []}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1605,9 +1613,10 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 13,
              "params" => %{"sessionId" => "thread-res", "cwd" => "/tmp/other"}
            }},
+          CodexGolden.saved_thread(5, "thread-res"),
           {:inbound,
            %{
-             "id" => 4,
+             "id" => 6,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1633,6 +1642,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert transcript
            |> CodexGolden.writes()
            |> Enum.drop(3)
+           |> Enum.reject(&(&1["method"] == "thread/read"))
            |> Enum.map(
              &{&1["method"], &1["params"]["cwd"],
               Map.keys(get_in(&1, ["params", "config", "projects"]))}
@@ -1642,9 +1652,9 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
            ]
 
     assert %{tag: :error, error: "Workspace path is not authorized"} =
-             Enum.at(transcript, 10).result
+             CodexGolden.last_result(transcript)
 
-    assert length(CodexGolden.writes(transcript)) == 5
+    assert length(CodexGolden.writes(transcript)) == 7
   end
 
   test "session_load_after_gateway_authenticate" do
@@ -1667,14 +1677,16 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 12,
              "params" => %{"sessionId" => "thread-abc", "cwd" => "/tmp/project"}
            }},
-          thread_reply(3, "thread-abc"),
+          CodexGolden.saved_thread(3, "thread-abc"),
+          thread_reply(4, "thread-abc"),
           {:outbound,
            %{
              "method" => "session/resume",
              "id" => 13,
              "params" => %{"sessionId" => "thread-res", "cwd" => "/tmp/project"}
            }},
-          thread_reply(4, "thread-res")
+          CodexGolden.saved_thread(5, "thread-res"),
+          thread_reply(6, "thread-res")
         ]
 
     transcript =
@@ -1683,6 +1695,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert transcript
            |> CodexGolden.writes()
            |> Enum.drop(3)
+           |> Enum.reject(&(&1["method"] == "thread/read"))
            |> Enum.map(
              &{&1["method"], &1["params"]["modelProvider"],
               get_in(&1, ["params", "config", "model_providers", "custom-gateway", "base_url"])}
@@ -1710,7 +1723,8 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "approvalPolicy" => "read-only"
              }
            }},
-          thread_reply(3, "thread-abc"),
+          CodexGolden.saved_thread(3, "thread-abc"),
+          thread_reply(4, "thread-abc"),
           {:outbound,
            %{
              "method" => "session/resume",
@@ -1721,7 +1735,8 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "approvalPolicy" => "agent-full-access"
              }
            }},
-          thread_reply(4, "thread-res")
+          CodexGolden.saved_thread(5, "thread-res"),
+          thread_reply(6, "thread-res")
         ]
 
     transcript =
@@ -1730,6 +1745,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert transcript
            |> CodexGolden.writes()
            |> Enum.drop(3)
+           |> Enum.reject(&(&1["method"] == "thread/read"))
            |> Enum.map(&{&1["params"]["sandbox"], &1["params"]["approvalPolicy"]}) ==
              [{"workspace-write", "on-request"}, {"danger-full-access", "never"}]
 
@@ -1749,11 +1765,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 12,
              "params" => %{"sessionId" => "thread-abc", "cwd" => "/tmp/project"}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "without initialTurnsPage the legacy thread.turns is replayed; non-text items go through the item/completed path"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1789,7 +1806,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
            }},
           {:inbound,
            %{
-             "id" => 4,
+             "id" => 5,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1823,7 +1840,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              },
              %{"params" => %{"update" => %{"sessionUpdate" => "agent_message_chunk"}}},
              %{"id" => 12, "result" => %{"sessionId" => "thread-abc"}}
-           ] = Enum.at(transcript, 6).result.messages
+           ] = Enum.at(transcript, 7).result.messages
 
     assert %{messages: [%{"id" => 13, "result" => %{"sessionId" => "thread-abc"}}]} =
              CodexGolden.last_result(transcript)
@@ -1839,11 +1856,12 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 12,
              "params" => %{"sessionId" => "thread-abc", "cwd" => "/tmp/project"}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "replayed agent_message and reasoning items carrying both keys use text; message/summary are only fallbacks"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -1916,7 +1934,8 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "_meta" => %{"additionalRoots" => ["/tmp/ignored"]}
              }
            }},
-          thread_reply(4, "thread-load"),
+          CodexGolden.saved_thread(4, "thread-load"),
+          thread_reply(5, "thread-load"),
           {:outbound,
            %{
              "method" => "session/resume",
@@ -1927,7 +1946,8 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
                "_meta" => %{"additionalRoots" => ["/tmp/other"]}
              }
            }},
-          thread_reply(5, "thread-res"),
+          CodexGolden.saved_thread(6, "thread-res"),
+          thread_reply(7, "thread-res"),
           {:note, "the loaded session's directories widen its turns"},
           {:outbound,
            %{
@@ -1945,6 +1965,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert transcript
            |> CodexGolden.writes()
            |> Enum.drop(3)
+           |> Enum.reject(&(&1["method"] == "thread/read"))
            |> Enum.map(
              &get_in(&1, ["params", "config", "sandbox_workspace_write", "writable_roots"])
            ) ==
@@ -3845,8 +3866,9 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
              "id" => 12,
              "params" => %{"sessionId" => "thread-gone", "cwd" => "/tmp/project"}
            }},
+          CodexGolden.saved_thread(3, "thread-gone"),
           {:note, "an error without a code is normalized to -1"},
-          {:inbound, %{"id" => 3, "error" => %{"message" => "thread not found"}}}
+          {:inbound, %{"id" => 4, "error" => %{"message" => "thread not found"}}}
         ]
 
     transcript =

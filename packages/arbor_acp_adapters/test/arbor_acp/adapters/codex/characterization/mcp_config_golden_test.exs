@@ -1738,7 +1738,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "mcpServers" => [@http_server],
               "additionalDirectories" => ["/tmp/vendor"]
             }),
-            thread_resume_reply()
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc")
           ]
 
       transcript =
@@ -1775,7 +1776,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "mcpServers" => [@stdio_server]
             }),
-            thread_resume_reply()
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc")
           ]
 
       transcript =
@@ -1804,7 +1806,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "additionalDirectories" => ["/tmp/vendor"]
             }),
-            thread_resume_reply(),
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc"),
             prompt("thread-abc", "list the vendored packages")
           ]
 
@@ -1832,7 +1835,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "additionalDirectories" => ["/tmp/vendor", "/tmp/shared"]
             }),
-            thread_resume_reply(),
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc"),
             prompt("thread-abc", "list the shared packages")
           ]
 
@@ -1869,13 +1873,15 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "_meta" => %{"additionalRoots" => ["/tmp/vendor"]}
             }),
-            thread_resume_reply(),
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc"),
             session_resume(%{
               "sessionId" => "thread-def",
               "cwd" => @cwd,
               "_meta" => %{"additionalRoots" => ["/tmp/shared"]}
             }),
-            thread_resume_reply(4, "thread-def")
+            CodexGolden.saved_thread(5, "thread-def"),
+            thread_resume_reply(6, "thread-def")
           ]
 
       transcript =
@@ -1916,8 +1922,10 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
             {:note,
              "Without a cwd param both handlers fall back to the :cwd option, which is also their only workspace root"},
             session_load(%{"sessionId" => "thread-abc"}),
+            CodexGolden.saved_thread(3, "thread-abc"),
             session_resume(%{"sessionId" => "thread-def"}),
-            session_load(%{"sessionId" => "thread-abc", "cwd" => "/tmp/other"}, 22)
+            CodexGolden.saved_thread(5, "thread-def"),
+            session_load(%{"sessionId" => "thread-other", "cwd" => "/tmp/other"}, 22)
           ]
 
       transcript =
@@ -1944,7 +1952,9 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
           [
             {:note, "The configured provider replaces the \"openai\" resume default"},
             session_load(%{"sessionId" => "thread-abc", "cwd" => @cwd}),
-            session_resume(%{"sessionId" => "thread-abc", "cwd" => @cwd})
+            CodexGolden.saved_thread(3, "thread-abc"),
+            session_resume(%{"sessionId" => "thread-def", "cwd" => @cwd}),
+            CodexGolden.saved_thread(5, "thread-def")
           ]
 
       transcript =
@@ -1969,7 +1979,9 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
              "A gateway login sets both the thread/resume modelProvider and the matching config.model_providers entry"},
             gateway_authenticate(),
             session_resume(%{"sessionId" => "thread-abc", "cwd" => @cwd}),
-            session_load(%{"sessionId" => "thread-abc", "cwd" => @cwd})
+            CodexGolden.saved_thread(3, "thread-abc"),
+            session_load(%{"sessionId" => "thread-def", "cwd" => @cwd}),
+            CodexGolden.saved_thread(5, "thread-def")
           ]
 
       transcript =
@@ -2016,12 +2028,14 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "mcpServers" => [@http_server],
               "additionalDirectories" => ["/srv/load/vendor"]
             }),
+            CodexGolden.saved_thread(3, "thread-abc"),
             session_resume(%{
               "sessionId" => "thread-def",
               "cwd" => "/srv/resume",
               "mcpServers" => [@stdio_server],
               "additionalDirectories" => ["/srv/resume/vendor"]
-            })
+            }),
+            CodexGolden.saved_thread(5, "thread-def")
           ]
 
       transcript =
@@ -2546,7 +2560,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
      }}
   end
 
-  defp thread_resume_reply(native_id \\ 3, thread_id \\ "thread-abc") do
+  defp thread_resume_reply(native_id, thread_id) do
     {:inbound,
      %{
        "id" => native_id,

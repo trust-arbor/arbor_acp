@@ -29,6 +29,7 @@ defmodule Arbor.ACP.Adapters.Codex.ProtocolTest do
       assert msg["method"] == "initialize"
 
       assert msg["params"] == %{
+               "capabilities" => %{"experimentalApi" => true},
                "clientInfo" => %{"name" => "ex_mcp", "version" => "1.0.0"}
              }
 
@@ -80,7 +81,7 @@ defmodule Arbor.ACP.Adapters.Codex.ProtocolTest do
       assert new_state.pending_requests[1] == %{
                type: :thread_start,
                acp_id: "acp-new",
-               meta: %{mode_id: "agent", additional_directories: []}
+               meta: %{mode_id: "agent", additional_directories: [], client_mcp: false}
              }
     end
 
@@ -91,7 +92,15 @@ defmodule Arbor.ACP.Adapters.Codex.ProtocolTest do
         "params" => %{"sessionId" => "thread-1", "cwd" => "/tmp/project"}
       }
 
-      assert {:ok, data, new_state} = Codex.translate_outbound(msg, state)
+      assert {:ok, read, state} = Codex.translate_outbound(msg, state)
+      assert {_, %{"method" => "thread/read", "id" => 1}} = decode_envelope(read)
+
+      assert {:skip_and_write, data, new_state} =
+               Codex.translate_inbound(
+                 Jason.encode!(%{"id" => 1, "error" => %{"message" => "missing"}}),
+                 state
+               )
+
       {_binary, envelope} = decode_envelope(data)
 
       assert envelope["method"] == "thread/resume"
@@ -104,8 +113,8 @@ defmodule Arbor.ACP.Adapters.Codex.ProtocolTest do
              }
 
       assert envelope["params"]["modelProvider"] == "openai"
-      assert new_state.pending_requests[1].type == :thread_resume
-      assert new_state.pending_requests[1].acp_id == "acp-load"
+      assert new_state.pending_requests[2].type == :thread_resume
+      assert new_state.pending_requests[2].acp_id == "acp-load"
     end
 
     test "session/resume sends thread/resume with excludeTurns", %{state: state} do
@@ -115,15 +124,23 @@ defmodule Arbor.ACP.Adapters.Codex.ProtocolTest do
         "params" => %{"sessionId" => "thread-1", "cwd" => "/tmp/project"}
       }
 
-      assert {:ok, data, new_state} = Codex.translate_outbound(msg, state)
+      assert {:ok, read, state} = Codex.translate_outbound(msg, state)
+      assert {_, %{"method" => "thread/read", "id" => 1}} = decode_envelope(read)
+
+      assert {:skip_and_write, data, new_state} =
+               Codex.translate_inbound(
+                 Jason.encode!(%{"id" => 1, "error" => %{"message" => "missing"}}),
+                 state
+               )
+
       {_binary, envelope} = decode_envelope(data)
 
       assert envelope["method"] == "thread/resume"
       assert envelope["params"]["threadId"] == "thread-1"
       assert envelope["params"]["excludeTurns"] == true
       refute Map.has_key?(envelope["params"], "initialTurnsPage")
-      assert new_state.pending_requests[1].type == :thread_resume
-      assert new_state.pending_requests[1].acp_id == "acp-resume"
+      assert new_state.pending_requests[2].type == :thread_resume
+      assert new_state.pending_requests[2].acp_id == "acp-resume"
     end
 
     test "session/list sends thread/list and correlates session_list", %{state: state} do

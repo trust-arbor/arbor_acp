@@ -625,9 +625,10 @@ defmodule Arbor.ACP.Adapters.Codex.FaultsGoldenTest do
                "id" => 12,
                "params" => %{"sessionId" => @thread, "cwd" => "/tmp/project", "mcpServers" => []}
              }},
+            CodexGolden.saved_thread(5, "thread-1"),
             {:inbound,
              %{
-               "id" => 5,
+               "id" => 6,
                "result" => %{
                  "model" => "gpt-5",
                  "thread" => %{"id" => @thread, "cwd" => "/tmp/project", "turns" => []}
@@ -653,7 +654,7 @@ defmodule Arbor.ACP.Adapters.Codex.FaultsGoldenTest do
                )
 
       assert %{messages: [%{"id" => 12, "result" => %{"sessionId" => @thread}}]} =
-               result_of(transcript, &match?(%{kind: :inbound, message: %{"id" => 5}}, &1))
+               result_of(transcript, &match?(%{kind: :inbound, message: %{"id" => 6}}, &1))
     end
 
     test "thread_closed_and_archived_are_reported_while_open_and_fenced_after_close" do
@@ -1017,14 +1018,15 @@ defmodule Arbor.ACP.Adapters.Codex.FaultsGoldenTest do
                  "mcpServers" => []
                }
              }},
+            CodexGolden.saved_thread(3, "thread-old"),
             {:inbound,
-             %{"id" => 3, "error" => %{"code" => -32_602, "message" => "thread not found"}}}
+             %{"id" => 4, "error" => %{"code" => -32_602, "message" => "thread not found"}}}
           ]
 
       transcript =
         CodexGolden.assert_golden(@area, "thread_resume_error_reply_fails_session_load", steps)
 
-      assert [%{"id" => 3, "method" => "thread/resume"}] =
+      assert [%{"id" => 3, "method" => "thread/read"}, %{"id" => 4, "method" => "thread/resume"}] =
                Enum.drop(CodexGolden.writes(transcript), 3)
 
       assert %{
