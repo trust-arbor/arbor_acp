@@ -201,7 +201,9 @@ defmodule Arbor.ACP.Adapters.Codex.MCP do
   # Session roots are replaceable at runtime. Never persist them in the
   # host's sandbox_workspace_write configuration.
   defp normalize_sandbox_workspace_roots(config, _)
-       when not is_map_key(config, "sandbox_workspace_write"), do: config
+       when not is_map_key(config, "sandbox_workspace_write") do
+    config
+  end
 
   defp normalize_sandbox_workspace_roots(config, _) do
     sandbox =

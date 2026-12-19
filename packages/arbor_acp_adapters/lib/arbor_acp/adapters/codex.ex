@@ -970,7 +970,9 @@ defmodule Arbor.ACP.Adapters.Codex do
           &Map.has_key?(config, &1)
         )
 
-    if configured and is_nil(params["modeId"] || params["approvalPolicy"] || state.opts[:mode_id]),
+    requested = params["modeId"] || params["approvalPolicy"] || state.opts[:mode_id]
+
+    if configured and is_nil(requested),
       do: wire,
       else: Config.merge_thread_mode_wire_params(wire, mode)
   end
