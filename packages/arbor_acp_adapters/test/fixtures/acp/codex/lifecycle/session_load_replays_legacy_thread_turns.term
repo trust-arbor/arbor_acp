@@ -194,6 +194,7 @@
                 "ex_mcp" => %{"replay" => true},
                 "terminal_exit" => %{"exit_code" => 0, "signal" => nil, "terminal_id" => "item-2"}
               },
+              "rawInput" => %{"command" => "mix test"},
               "rawOutput" => %{"exit_code" => 0, "formatted_output" => "1 test, 0 failures\n"},
               "sessionUpdate" => "tool_call_update",
               "status" => "completed",

@@ -717,7 +717,10 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   defp handle_control_request(request_id, %{"subtype" => "can_use_tool"} = request, state) do
     request = Map.put(request, "_available_modes", Enum.map(modes(state), & &1["id"]))
     acp_id = ACPProtocol.generate_id()
-    tool_call = ClaudeProtocol.permission_tool_call(request, state.cwd)
+
+    tool_call =
+      ClaudeProtocol.permission_tool_call(request, state.cwd) |> write_preview(request, state)
+
     options = ClaudeProtocol.permission_options(request)
     tool_call_id = tool_call["toolCallId"]
 
@@ -814,6 +817,29 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
 
   defp file_read_response(_result, _request),
     do: {:error, "read_file response must contain UTF-8 text"}
+
+  # Approval must not itself grant the agent read access. The host can
+  # supply an authorized reader for a bounded, workspace-local preview.
+  defp write_preview(
+         %{"content" => [%{"type" => "diff", "path" => path} = diff]} = call,
+         %{"tool_name" => "Write"},
+         %{cwd: cwd, opts: opts}
+       )
+       when is_binary(cwd) and is_binary(path) do
+    with reader when is_function(reader, 1) <- opts[:write_preview],
+         {:ok, resolved} <-
+           Arbor.ACP.AdapterSupport.WorkspacePath.contained(Path.expand(path, cwd), cwd),
+         {:ok, text} when is_binary(text) and byte_size(text) <= 1_048_576 <- reader.(resolved),
+         true <- String.valid?(text) and not String.contains?(text, <<0>>) do
+      %{call | "content" => [Map.put(diff, "oldText", String.replace(text, "\r\n", "\n"))]}
+    else
+      _ -> call
+    end
+  rescue
+    _ -> call
+  end
+
+  defp write_preview(call, _, _), do: call
 
   defp file_read_contents(result) do
     case Map.get(result, "contents") do
@@ -1643,7 +1669,7 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
     %{
       "toolCallId" => result["tool_use_id"],
       "status" => if(is_error, do: "failed", else: "completed"),
-      "content" => parse_tool_result_content(result["content"]),
+      "content" => tool_display_content(result["content"], is_error),
       "rawOutput" => parse_tool_result_raw(result["content"]),
       "_meta" =>
         %{
@@ -2021,6 +2047,21 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK.Mapper do
   end
 
   defp finalize_block(state), do: %{state | current_block_type: nil}
+
+  # Keep fenced Markdown inside the error display. rawOutput stays verbatim.
+  defp tool_display_content(content, true) do
+    Enum.map(parse_tool_result_content(content), fn block ->
+      update_in(block, ["content", "text"], fn
+        text when is_binary(text) ->
+          Regex.replace(~r/(?:`{3,}|~{3,})/, text, fn fence -> "\\" <> fence end)
+
+        other ->
+          other
+      end)
+    end)
+  end
+
+  defp tool_display_content(content, _), do: parse_tool_result_content(content)
 
   defp parse_tool_result_content(content) when is_list(content) do
     Enum.map(content, fn

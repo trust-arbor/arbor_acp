@@ -140,8 +140,7 @@
                   "http_headers" => %{"Authorization" => "Bearer token"},
                   "url" => "https://mcp.example.test/mcp"
                 }
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/srv/load/vendor"]}
+              }
             },
             "cwd" => "/srv/load",
             "initialTurnsPage" => %{
@@ -150,6 +149,7 @@
               "sortDirection" => "desc"
             },
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/srv/load", "/srv/load/vendor"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-abc"
           }
@@ -220,12 +220,12 @@
                   "command" => "/usr/local/bin/tools-mcp",
                   "env" => %{"TOOLS_TOKEN" => "secret"}
                 }
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/srv/resume/vendor"]}
+              }
             },
             "cwd" => "/srv/resume",
             "excludeTurns" => true,
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/srv/resume", "/srv/resume/vendor"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-def"
           }

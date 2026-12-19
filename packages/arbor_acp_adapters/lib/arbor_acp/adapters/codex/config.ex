@@ -126,6 +126,31 @@ defmodule Arbor.ACP.Adapters.Codex.Config do
     end
   end
 
+  def apply_workspace_settings(
+        %{"sandboxPolicy" => %{"type" => "workspaceWrite"} = policy} = wire,
+        %{"sandbox_workspace_write" => settings}
+      )
+      when is_map(settings) do
+    roots = List.wrap(settings["writable_roots"]) ++ policy["writableRoots"]
+
+    policy =
+      Enum.reduce(
+        [
+          {"network_access", "networkAccess"},
+          {"exclude_slash_tmp", "excludeSlashTmp"},
+          {"exclude_tmpdir_env_var", "excludeTmpdirEnvVar"}
+        ],
+        Map.put(policy, "writableRoots", Enum.uniq(Enum.filter(roots, &is_binary/1))),
+        fn {key, field}, acc ->
+          if is_boolean(settings[key]), do: Map.put(acc, field, settings[key]), else: acc
+        end
+      )
+
+    Map.put(wire, "sandboxPolicy", policy)
+  end
+
+  def apply_workspace_settings(wire, _config), do: wire
+
   @doc false
   @spec merge_mode_wire_params(map(), String.t() | nil) :: map()
   def merge_mode_wire_params(map, mode_id), do: merge_thread_mode_wire_params(map, mode_id)

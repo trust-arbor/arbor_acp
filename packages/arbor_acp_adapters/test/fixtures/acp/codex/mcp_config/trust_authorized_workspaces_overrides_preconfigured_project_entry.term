@@ -111,10 +111,10 @@
                 "/tmp/legacy" => %{"trust_level" => "untrusted"},
                 "/tmp/project" => %{"trust_level" => "trusted"},
                 "/tmp/vendor" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
+              }
             },
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor"],
             "sandbox" => "workspace-write"
           }
         }

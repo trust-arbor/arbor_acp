@@ -114,6 +114,27 @@ defmodule Arbor.ACP.Integration.CodexNativeCLITest do
     end)
   end
 
+  test "the default handshake supports runtime workspace roots" do
+    Harness.with_client("workspace_roots", [native_mode: :shared, default_handshake: true], fn %{
+                                                                                                 client:
+                                                                                                   client,
+                                                                                                 root:
+                                                                                                   root
+                                                                                               } ->
+      cwd = Path.join(root, "project")
+      extra = Path.join(root, "extra")
+      File.mkdir_p!(cwd)
+      File.mkdir_p!(extra)
+
+      assert {:ok, %{"sessionId" => thread}} =
+               Native.new_session(client, cwd, additional_directories: [extra])
+
+      persist(client, thread)
+      assert {:ok, _} = Native.resume_session(client, thread, cwd)
+      %{workspace_reopen_verified: true}
+    end)
+  end
+
   test "a cold resume restores the saved model and effort" do
     Harness.with_client("cold_resume", [native_mode: :shared], fn %{client: client, root: root} ->
       assert {:ok, %{"sessionId" => thread}} = Native.new_session(client, root)

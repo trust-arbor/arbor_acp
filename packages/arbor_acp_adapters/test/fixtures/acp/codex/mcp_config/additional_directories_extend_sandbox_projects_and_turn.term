@@ -68,7 +68,7 @@
   %Arbor.ACP.Test.CodexGolden.Entry{
     step: %{
       kind: :note,
-      text: "Entries are trimmed and deduplicated; one equal to cwd is dropped. The surviving directories reach config.sandbox_workspace_write, config.projects, and the next turn/start"
+      text: "Entries are trimmed and deduplicated; one equal to cwd is dropped. The surviving directories reach runtimeWorkspaceRoots, config.projects, and the next turn/start"
     },
     result: %{}
   },
@@ -99,10 +99,10 @@
                 "/tmp/project" => %{"trust_level" => "trusted"},
                 "/tmp/shared" => %{"trust_level" => "trusted"},
                 "/tmp/vendor" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor", "/tmp/shared"]}
+              }
             },
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor", "/tmp/shared"],
             "sandbox" => "workspace-write"
           }
         }

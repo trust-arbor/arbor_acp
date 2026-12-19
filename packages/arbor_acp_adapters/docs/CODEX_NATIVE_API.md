@@ -9,6 +9,19 @@ app-server schema. There is no method allowlist: new methods work with the
 existing native API when the installed Codex version supports them. Experimental
 features still require their initialization capability flags.
 
+## Workspace permissions and replay
+
+Ordinary prompts inherit the permissions Codex reports for the thread.
+Choosing a workspace mode explicitly applies the host's configured
+`sandbox_workspace_write` restrictions. Session directories use
+`runtimeWorkspaceRoots` so later turns can drop removed directories.
+
+History restores structured user images and exact command input. During
+load, the adapter reads up to 32 distinct direct child threads. It replays
+child answers only after matching both parent ID and workspace, with
+the child ID and available model settings in `_meta.codex`. Missing or
+inaccessible child history does not prevent parent replay.
+
 ## Reopening an ACP session
 
 On `session/load` and `session/resume`, the adapter reads saved thread metadata
@@ -23,10 +36,10 @@ Codex can reload the tools. Finish active work and stop background terminals
 before retrying. An unsaved thread may require a new session. A failed resume
 after detaching requires another load before prompting.
 
-Configuring `:authorize_mcp_server` or `:trusted_mcp_servers` enables
-`experimentalApi` for Codex's background-terminal check by default. If you
+The adapter requests `experimentalApi` by default for runtime workspace roots
+and Codex's background-terminal check. If you
 provide `:native_initialize_params`, include `"capabilities" => %{"experimentalApi" => true}`
-to support live server replacement. The adapter rejects a refresh when it
+to support additional directories and live server replacement. The adapter rejects a refresh when it
 cannot verify that the thread is safe to detach or that Codex unloaded it.
 
 ## Exclusive native connections

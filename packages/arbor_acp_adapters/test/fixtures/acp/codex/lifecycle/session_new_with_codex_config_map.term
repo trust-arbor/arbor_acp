@@ -83,7 +83,7 @@
   %Arbor.ACP.Test.CodexGolden.Entry{
     step: %{
       kind: :note,
-      text: "adapter-level config is the base; session directories append to writable_roots"
+      text: "adapter-level config is the base; session directories are scoped to the thread"
     },
     result: %{}
   },
@@ -116,10 +116,11 @@
               },
               "sandbox_workspace_write" => %{
                 "network_access" => true,
-                "writable_roots" => ["/tmp/extra", "/tmp/shared"]
+                "writable_roots" => ["/tmp/extra"]
               }
             },
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/shared"],
             "sandbox" => "workspace-write"
           }
         }

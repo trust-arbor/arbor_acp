@@ -3986,9 +3986,9 @@ defmodule Arbor.ACP.Adapters.Codex.SessionUpdatesGoldenTest do
              Enum.drop(CodexGolden.writes(transcript), 1)
 
     messages = CodexGolden.messages(transcript)
-    assert length(messages) == 6
+    assert length(messages) == 7
 
-    assert Enum.all?(Enum.take(messages, 5), fn message ->
+    assert Enum.all?(Enum.take(messages, 6), fn message ->
              get_in(message, ["params", "update", "_meta", "ex_mcp", "replay"]) == true
            end)
 

@@ -112,12 +112,10 @@
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
-            "config" => %{
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor", "/tmp/shared"]}
-            },
             "cwd" => "/tmp/project",
             "excludeTurns" => true,
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor", "/tmp/shared"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-abc"
           }

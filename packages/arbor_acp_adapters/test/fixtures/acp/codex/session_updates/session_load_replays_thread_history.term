@@ -204,6 +204,18 @@
             "sessionId" => "thread-abc",
             "update" => %{
               "_meta" => %{"ex_mcp" => %{"replay" => true}},
+              "content" => %{"text" => "Fix the flaky test", "type" => "text"},
+              "sessionUpdate" => "user_message_chunk"
+            }
+          }
+        },
+        %{
+          "jsonrpc" => "2.0",
+          "method" => "session/update",
+          "params" => %{
+            "sessionId" => "thread-abc",
+            "update" => %{
+              "_meta" => %{"ex_mcp" => %{"replay" => true}},
               "content" => %{"text" => ["Planning the fix"], "type" => "text"},
               "sessionUpdate" => "agent_thought_chunk"
             }
@@ -219,6 +231,7 @@
                 "ex_mcp" => %{"replay" => true},
                 "terminal_exit" => %{"exit_code" => 0, "signal" => nil, "terminal_id" => "cmd-0"}
               },
+              "rawInput" => %{"command" => "mix test"},
               "rawOutput" => %{"exit_code" => 0, "formatted_output" => "1 test, 0 failures\n"},
               "sessionUpdate" => "tool_call_update",
               "status" => "completed",

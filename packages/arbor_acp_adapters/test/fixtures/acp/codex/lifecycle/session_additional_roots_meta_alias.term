@@ -105,10 +105,10 @@
               "projects" => %{
                 "/tmp/alias" => %{"trust_level" => "trusted"},
                 "/tmp/project" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/alias"]}
+              }
             },
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/alias"],
             "sandbox" => "workspace-write"
           }
         }
@@ -312,8 +312,7 @@
               "projects" => %{
                 "/tmp/project" => %{"trust_level" => "trusted"},
                 "/tmp/shared" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/shared"]}
+              }
             },
             "cwd" => "/tmp/project",
             "initialTurnsPage" => %{
@@ -322,6 +321,7 @@
               "sortDirection" => "desc"
             },
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/shared"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-load"
           }
@@ -525,12 +525,12 @@
               "projects" => %{
                 "/tmp/other" => %{"trust_level" => "trusted"},
                 "/tmp/project" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/other"]}
+              }
             },
             "cwd" => "/tmp/project",
             "excludeTurns" => true,
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/other"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-res"
           }

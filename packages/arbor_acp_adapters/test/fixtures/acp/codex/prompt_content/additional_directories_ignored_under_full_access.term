@@ -88,8 +88,8 @@
           "method" => "thread/start",
           "params" => %{
             "approvalPolicy" => "never",
-            "config" => %{"sandbox_workspace_write" => %{"writable_roots" => ["/tmp/shared"]}},
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/shared"],
             "sandbox" => "danger-full-access"
           }
         }

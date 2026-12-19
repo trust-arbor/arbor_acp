@@ -397,6 +397,57 @@ defmodule Arbor.ACP.Adapters.Codex.Content do
     end)
   end
 
+  defp replay_item(session_id, %{"type" => "userMessage", "content" => inputs})
+       when is_list(inputs) do
+    Enum.flat_map(inputs, fn
+      %{"type" => "text", "text" => text} when is_binary(text) ->
+        [AdapterEvents.user_message_chunk(session_id, text) |> Events.mark_replay()]
+
+      %{"type" => "image", "url" => url} when is_binary(url) ->
+        case Regex.run(~r/^data:(image\/[\w.+-]+);base64,/i, url) do
+          [prefix, mime] ->
+            data = binary_part(url, byte_size(prefix), byte_size(url) - byte_size(prefix))
+            block = %{"type" => "image", "mimeType" => mime, "data" => data}
+
+            [
+              AdapterEvents.session_update(session_id, %{
+                "sessionUpdate" => "user_message_chunk",
+                "content" => block
+              })
+              |> Events.mark_replay()
+            ]
+
+          _ ->
+            [AdapterEvents.user_message_chunk(session_id, url) |> Events.mark_replay()]
+        end
+
+      _ ->
+        []
+    end)
+  end
+
+  defp replay_item(session_id, %{"type" => "commandExecution", "command" => command} = item)
+       when is_binary(command) do
+    Enum.map(item_completed(session_id, item), fn msg ->
+      msg
+      |> put_in(["params", "update", "rawInput"], Map.take(item, ["command", "cwd"]))
+      |> Events.mark_replay()
+    end)
+  end
+
+  defp replay_item(session_id, %{"type" => "subAgentActivity", "childTurns" => turns} = item) do
+    metadata = Map.take(item, ["agentThreadId", "agentPath", "model", "reasoningEffort"])
+
+    for turn <- turns,
+        %{"type" => type, "text" => text} <- turn["items"] || [],
+        type in ["agentMessage", "agent_message"],
+        is_binary(text) do
+      AdapterEvents.agent_message_chunk(session_id, text,
+        meta: %{"ex_mcp" => %{"replay" => true}, "codex" => metadata}
+      )
+    end
+  end
+
   # App-server v2 history items use the camelCase `agentMessage`; the legacy
   # `agent_message` spelling is kept for older `thread.turns` histories.
   defp replay_item(session_id, %{"type" => type} = item)

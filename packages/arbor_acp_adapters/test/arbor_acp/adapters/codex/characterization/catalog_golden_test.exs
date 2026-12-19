@@ -755,8 +755,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
     assert session_result(transcript)["modes"]["currentModeId"] == "read-only"
     assert option(session_result(transcript), "mode")["currentValue"] == "read-only"
 
-    assert %{"params" => %{"approvalsReviewer" => "user", "approvalPolicy" => "on-request"}} =
-             last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_start_settings_permission_profile_sets_full_access" do
@@ -776,12 +778,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
 
     assert session_result(transcript)["modes"]["currentModeId"] == "agent-full-access"
 
-    assert %{
-             "params" => %{
-               "sandboxPolicy" => %{"type" => "dangerFullAccess"},
-               "approvalPolicy" => "never"
-             }
-           } = last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_start_thread_settings_sandbox_policy_sets_read_only" do
@@ -821,12 +821,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
 
     assert session_result(transcript)["modes"]["currentModeId"] == "agent"
 
-    assert %{
-             "params" => %{
-               "approvalsReviewer" => "auto_review",
-               "sandboxPolicy" => %{"type" => "workspaceWrite"}
-             }
-           } = last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_start_read_only_sandbox_policy_sets_read_only" do
@@ -845,8 +843,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
 
     assert session_result(transcript)["modes"]["currentModeId"] == "read-only"
 
-    assert %{"params" => %{"approvalsReviewer" => "user", "approvalPolicy" => "on-request"}} =
-             last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_start_permission_profile_precedence" do
@@ -896,8 +896,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
 
     assert session_result(transcript)["modes"]["currentModeId"] == "read-only"
 
-    assert %{"params" => %{"approvalsReviewer" => "user", "approvalPolicy" => "on-request"}} =
-             last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_start_result_reasoning_effort_seeds_session" do
@@ -1726,8 +1728,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
 
     assert option(reply_at(transcript, -2), "mode")["currentValue"] == "agent-full-access"
 
-    assert %{"params" => %{"sandboxPolicy" => %{"type" => "dangerFullAccess"}}} =
-             last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_settings_updated_profile_wins_over_sandbox_policy" do
@@ -1758,8 +1762,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
 
     assert option(outbound_reply(transcript, 40), "mode")["currentValue"] == "read-only"
 
-    assert %{"params" => %{"approvalsReviewer" => "user", "approvalPolicy" => "on-request"}} =
-             last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_settings_updated_mode_from_sandbox_policy" do
@@ -1785,7 +1791,11 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
       CodexGolden.assert_golden(@area, "thread_settings_updated_mode_from_sandbox_policy", steps)
 
     assert option(reply_at(transcript, -2), "mode")["currentValue"] == "agent"
-    assert %{"params" => %{"approvalsReviewer" => "auto_review"}} = last_write(transcript)
+
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_settings_updated_without_mode_keeps_session_mode" do
@@ -1887,7 +1897,10 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
     assert Enum.map([-7, -5, -2], &option(reply_at(transcript, &1), "mode")["currentValue"]) ==
              ["agent", "read-only", "agent"]
 
-    assert %{"params" => %{"approvalsReviewer" => "auto_review"}} = last_write(transcript)
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_settings_updated_unknown_thread_creates_session" do
@@ -2277,8 +2290,12 @@ defmodule Arbor.ACP.Adapters.Codex.CatalogGoldenTest do
     assert option(reply, "model")["currentValue"] == "gpt-5-codex"
     assert option(reply, "mode")["currentValue"] == "agent"
 
-    assert %{"params" => %{"model" => "gpt-5-codex", "approvalsReviewer" => "auto_review"}} =
-             last_write(transcript)
+    assert last_write(transcript)["params"]["model"] == "gpt-5-codex"
+
+    assert Map.take(
+             last_write(transcript)["params"],
+             ~w(approvalPolicy approvalsReviewer sandboxPolicy permissions)
+           ) == %{}
   end
 
   test "thread_started_without_thread_id_is_ignored" do

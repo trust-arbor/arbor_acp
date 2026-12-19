@@ -521,8 +521,13 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert [_, _, _, %{"method" => "thread/start", "params" => %{"config" => config}}, turn_start] =
              CodexGolden.writes(transcript)
 
-    assert %{"sandbox_workspace_write" => %{"writable_roots" => ["/tmp/shared", "/tmp/other"]}} =
-             config
+    assert config["projects"]["/tmp/shared"]
+
+    assert Enum.at(CodexGolden.writes(transcript), 3)["params"]["runtimeWorkspaceRoots"] == [
+             "/tmp/project",
+             "/tmp/shared",
+             "/tmp/other"
+           ]
 
     assert %{
              "params" => %{"sandboxPolicy" => %{"writableRoots" => ["/tmp/shared", "/tmp/other"]}}
@@ -569,7 +574,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
       connected_steps(codex_config: config) ++
         [
           {:note,
-           "adapter-level config is the base; session directories append to writable_roots"},
+           "adapter-level config is the base; session directories are scoped to the thread"},
           session_new_step(10, %{"additionalDirectories" => ["/tmp/shared"]})
         ]
 
@@ -578,7 +583,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert %{"params" => %{"config" => wire_config}} = List.last(CodexGolden.writes(transcript))
     assert wire_config["model_reasoning_summary"] == "detailed"
 
-    assert %{"writable_roots" => ["/tmp/extra", "/tmp/shared"], "network_access" => true} =
+    assert %{"writable_roots" => ["/tmp/extra"], "network_access" => true} =
              wire_config["sandbox_workspace_write"]
   end
 
@@ -953,7 +958,7 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
     assert %{"method" => "thread/start", "params" => %{"cwd" => "/srv/data", "config" => config}} =
              List.last(CodexGolden.writes(transcript))
 
-    assert %{"sandbox_workspace_write" => %{"writable_roots" => ["/srv/data/vendor"]}} = config
+    assert config["projects"]["/srv/data/vendor"]
 
     assert transcript |> Enum.take(-2) |> Enum.map(& &1.result.error) ==
              ["Workspace path is not authorized", "Workspace path is not authorized"]
@@ -1966,10 +1971,13 @@ defmodule Arbor.ACP.Adapters.Codex.LifecycleGoldenTest do
            |> CodexGolden.writes()
            |> Enum.drop(3)
            |> Enum.reject(&(&1["method"] == "thread/read"))
-           |> Enum.map(
-             &get_in(&1, ["params", "config", "sandbox_workspace_write", "writable_roots"])
-           ) ==
-             [["/tmp/alias"], ["/tmp/shared"], ["/tmp/other"], nil]
+           |> Enum.map(&get_in(&1, ["params", "runtimeWorkspaceRoots"])) ==
+             [
+               ["/tmp/project", "/tmp/alias"],
+               ["/tmp/project", "/tmp/shared"],
+               ["/tmp/project", "/tmp/other"],
+               nil
+             ]
 
     assert %{
              "method" => "turn/start",

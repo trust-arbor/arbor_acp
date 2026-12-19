@@ -146,7 +146,7 @@ defmodule Arbor.ACP.Adapters.Codex.MCP do
       Map.get(context, :cwd),
       additional_directories
     )
-    |> merge_sandbox_workspace_roots(additional_directories)
+    |> normalize_sandbox_workspace_roots(additional_directories)
     |> merge_config(mcp_config)
     |> empty_to_nil()
   end
@@ -196,9 +196,14 @@ defmodule Arbor.ACP.Adapters.Codex.MCP do
     end
   end
 
-  defp merge_sandbox_workspace_roots(config, []), do: config
+  defp normalize_sandbox_workspace_roots(config, []), do: config
 
-  defp merge_sandbox_workspace_roots(config, additional_directories) do
+  # Session roots are replaceable at runtime. Never persist them in the
+  # host's sandbox_workspace_write configuration.
+  defp normalize_sandbox_workspace_roots(config, _)
+       when not is_map_key(config, "sandbox_workspace_write"), do: config
+
+  defp normalize_sandbox_workspace_roots(config, _) do
     sandbox =
       config
       |> Map.get("sandbox_workspace_write", %{})
@@ -212,7 +217,6 @@ defmodule Arbor.ACP.Adapters.Codex.MCP do
       |> Map.get("writable_roots", [])
       |> List.wrap()
       |> Enum.filter(&is_binary/1)
-      |> Enum.concat(additional_directories)
       |> Enum.uniq()
 
     Map.put(config, "sandbox_workspace_write", Map.put(sandbox, "writable_roots", roots))
