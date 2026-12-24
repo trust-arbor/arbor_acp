@@ -201,7 +201,7 @@ defmodule Arbor.ACP.Compat do
       end)
       |> Enum.sort_by(& &1["id"])
 
-    if Enum.all?(snapshot, &valid_registry_agent?/1) do
+    if validate_registry_agents(snapshot) == :ok do
       {:ok, snapshot}
     else
       {:error, :invalid_registry_agent}
@@ -286,6 +286,35 @@ defmodule Arbor.ACP.Compat do
     end
   end
 
+  @doc "Only forward registry version bumps without other drift are informational."
+  @spec blocking?(report()) :: boolean()
+  def blocking?(%{errors: [], drift: []}), do: false
+
+  def blocking?(%{
+        errors: [],
+        drift: [
+          %{
+            "kind" => "registry",
+            "added" => [],
+            "removed" => [],
+            "versionChanges" => [_ | _] = changes
+          }
+        ]
+      }) do
+    not Enum.all?(changes, &version_bump?/1)
+  end
+
+  def blocking?(_report), do: true
+
+  defp version_bump?(%{"expectedVersion" => old, "actualVersion" => new}) do
+    with {:ok, previous} <- Version.parse(old),
+         {:ok, current} <- Version.parse(new) do
+      Version.compare(current, previous) == :gt
+    else
+      :error -> false
+    end
+  end
+
   @doc "Formats a human-readable report for CI logs."
   @spec format_report(report()) :: String.t()
   def format_report(report) do
@@ -296,7 +325,12 @@ defmodule Arbor.ACP.Compat do
     drift = Enum.map(report.drift, &format_drift/1)
     errors = Enum.map(report.errors, &"ERROR #{&1["source"]}: #{&1["reason"]}")
 
-    Enum.join([header | drift ++ errors], "\n")
+    notes =
+      if drift != [] and not blocking?(report),
+        do: ["INFO Registry version bumps are report-only."],
+        else: []
+
+    Enum.join([header | drift ++ errors ++ notes], "\n")
   end
 
   defp fetch_catalog(catalog, http_client, timeout) do

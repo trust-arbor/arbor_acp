@@ -61,6 +61,29 @@ defmodule Arbor.ACP.Adapters.ClaudeStartConfirmationTest do
   end
 
   describe "session/new reply" do
+    test "fresh model follows applied settings in either response order", %{root: root} do
+      models = [
+        %{"value" => "default", "resolvedModel" => "a"},
+        %{"value" => "opus", "resolvedModel" => "b"}
+      ]
+
+      for {applied, expected} <- [{"a", "default"}, {"b", "opus"}], reverse <- [true, false] do
+        {start, state} = new_session(silent_state(root), root)
+        init = ClaudeStart.control_success(start.init_id, %{"models" => models})
+
+        settings =
+          ClaudeStart.control_success(start.settings_id, %{"applied" => %{"model" => applied}})
+
+        [first, last] = if reverse, do: [settings, init], else: [init, settings]
+        assert {:skip, state} = ClaudeStart.frame(state, "s", first)
+        assert {:messages, [reply | updates], state} = ClaudeStart.frame(state, "s", last)
+        options = reply["result"]["configOptions"]
+        assert Enum.find(options, &(&1["id"] == "model"))["currentValue"] == expected
+        assert Enum.any?(updates, &(get_in(&1, ["params", "update", "configOptions"]) == options))
+        assert {:ok, _} = ClaudeSDK.shutdown(state)
+      end
+    end
+
     test "is held until Claude has answered initialize and get_settings", %{root: root} do
       {start, state} = new_session(silent_state(root), root)
 

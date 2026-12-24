@@ -275,19 +275,10 @@
           "id" => 4,
           "method" => "turn/start",
           "params" => %{
-            "approvalPolicy" => "on-request",
-            "approvalsReviewer" => "user",
             "cwd" => "/tmp/project",
             "effort" => "medium",
             "input" => [%{"text" => "hi", "text_elements" => [], "type" => "text"}],
             "model" => "gpt-5",
-            "sandboxPolicy" => %{
-              "excludeSlashTmp" => false,
-              "excludeTmpdirEnvVar" => false,
-              "networkAccess" => false,
-              "type" => "workspaceWrite",
-              "writableRoots" => []
-            },
             "summary" => "auto",
             "threadId" => "thread-abc"
           }

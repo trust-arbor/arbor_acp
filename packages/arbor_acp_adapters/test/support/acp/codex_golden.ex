@@ -189,6 +189,22 @@ defmodule Arbor.ACP.Test.CodexGolden do
     end
   end
 
+  # Cold persisted thread on a different provider. The adapter must keep
+  # requesting the configured provider in these wire-shape scenarios.
+  def saved_thread(id, thread_id) do
+    {:inbound,
+     %{
+       "id" => id,
+       "result" => %{
+         "thread" => %{
+           "id" => thread_id,
+           "modelProvider" => "other",
+           "status" => %{"type" => "notLoaded"}
+         }
+       }
+     }}
+  end
+
   @doc "Every app-server write in the transcript, in order."
   @spec writes(transcript()) :: [map()]
   def writes(transcript), do: Enum.flat_map(transcript, &Map.get(&1.result, :writes, []))
@@ -247,7 +263,14 @@ defmodule Arbor.ACP.Test.CodexGolden do
     # Characterization fixtures load persisted ids that this connection never
     # started. Production denies those; the harness opts in so the goldens
     # keep pinning wire shape rather than the ownership gate.
-    {:ok, state} = Codex.init(Keyword.put_new(opts, :allow_unbound_threads, true))
+    # Pin the original non-experimental handshake for these transcripts.
+    # ProtocolTest and the CLI refresh test exercise capability negotiation.
+    init_opts =
+      opts
+      |> Keyword.put_new(:allow_unbound_threads, true)
+      |> Keyword.put_new(:native_initialize_params, %{})
+
+    {:ok, state} = Codex.init(init_opts)
     {%{kind: :init, opts: opts}, %{tag: :ok}, state}
   end
 

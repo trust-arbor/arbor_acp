@@ -99,10 +99,10 @@
               "projects" => %{
                 "/srv/data" => %{"trust_level" => "trusted"},
                 "/srv/data/vendor" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/srv/data/vendor"]}
+              }
             },
             "cwd" => "/srv/data",
+            "runtimeWorkspaceRoots" => ["/srv/data", "/srv/data/vendor"],
             "sandbox" => "workspace-write"
           }
         }

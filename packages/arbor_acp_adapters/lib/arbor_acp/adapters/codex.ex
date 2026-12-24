@@ -12,7 +12,9 @@ defmodule Arbor.ACP.Adapters.Codex do
   `:trust_authorized_workspaces` must also be set to opt into Codex's trusted
   project setting. `:trusted_mcp_servers` accepts exact server maps; `:all` is
   an explicit unsafe compatibility escape hatch. Names alone never authorize
-  caller-controlled connection details.
+  caller-controlled connection details. The adapter requests Codex's experimental API
+  for runtime roots and background-terminal checks unless the
+  host supplies its own `:native_initialize_params`.
 
   By default the adapter mints a private per-connection `CODEX_HOME` (0700) so
   the child does not inherit the host Codex home. The minted home has no
@@ -233,7 +235,7 @@ defmodule Arbor.ACP.Adapters.Codex do
           %{
             "clientInfo" => %{"name" => client_name, "version" => client_version}
           },
-          Keyword.get(state.opts, :native_initialize_params, %{})
+          initialize_params(state.opts)
         )
       )
 
@@ -241,12 +243,19 @@ defmodule Arbor.ACP.Adapters.Codex do
     {:ok, request, state}
   end
 
+  # Both runtimeWorkspaceRoots and the terminal check for MCP reopens
+  # require experimentalApi. Preserve a caller-supplied handshake.
+  defp initialize_params(opts) do
+    Keyword.get(opts, :native_initialize_params, %{"capabilities" => %{"experimentalApi" => true}})
+  end
+
   # Outbound: ACP -> Codex app-server
 
   @impl true
   def translate_outbound(msg, state) do
     with :ok <- NativeProtocol.validate_outbound(msg, state),
-         :ok <- NativeProtocol.validate_overrides(msg, msg["method"]) do
+         :ok <- NativeProtocol.validate_overrides(msg, msg["method"]),
+         :ok <- check_reopen_conflict(msg, state) do
       msg |> do_translate_outbound(state) |> remember_write(state)
     else
       {:error, reason} -> {:error, reason, state}
@@ -380,7 +389,8 @@ defmodule Arbor.ACP.Adapters.Codex do
           |> maybe_put("modelProvider", model_provider(state))
           |> maybe_put("cwd", cwd)
           |> maybe_put("config", config)
-          |> Config.merge_thread_mode_wire_params(mode_id)
+          |> thread_mode(mode_id, params, state)
+          |> runtime_roots(additional_directories)
 
         {id, state} = next_request_id(state)
 
@@ -394,6 +404,7 @@ defmodule Arbor.ACP.Adapters.Codex do
         state =
           track_request(state, id, :thread_start, acp_id, %{
             mode_id: mode_id,
+            client_mcp: params["mcpServers"] not in [nil, []],
             additional_directories: additional_directories
           })
 
@@ -585,7 +596,7 @@ defmodule Arbor.ACP.Adapters.Codex do
     with {:ok, session_id} <- Sessions.fetch_id(params),
          {:ok, session} <- Sessions.fetch(state, session_id),
          {:ok, mode_id} <- Config.normalize_requested_mode(params["modeId"]) do
-      session = Map.put(session, :mode_id, mode_id)
+      session = Map.merge(session, %{mode_id: mode_id, inherit_policy: false})
       messages = [AdapterEvents.current_mode_update(session_id, mode_id)]
 
       state =
@@ -666,6 +677,36 @@ defmodule Arbor.ACP.Adapters.Codex do
 
   defp do_translate_outbound(_msg, state), do: {:ok, :skip, state}
 
+  defp check_reopen_conflict(
+         %{"method" => "session/" <> method, "params" => %{"sessionId" => sid}},
+         state
+       )
+       when method in ["load", "resume", "prompt", "close", "delete"] do
+    pending =
+      Enum.any?(state.pending_requests, fn
+        {_, %{type: type, meta: %{session_id: ^sid}}}
+        when type in [:thread_resume, :child_history] ->
+          true
+
+        {_, %{meta: %{resume: %{session_id: ^sid}}}} ->
+          true
+
+        _ ->
+          false
+      end)
+
+    if pending, do: {:error, "Codex session reopen already in progress"}, else: :ok
+  end
+
+  defp check_reopen_conflict(_, _), do: :ok
+
+  defp busy_thread?(state, sid) do
+    Enum.any?(state.sessions, fn {id, session} ->
+      (id == sid or get_in(session, [:thread, "parentThreadId"]) == sid) and
+        (session[:turn_id] != nil or session[:active_prompt_acp_id] != nil)
+    end)
+  end
+
   defp resume_session(acp_id, params, state, opts) do
     page_history? = Keyword.fetch!(opts, :page_history)
 
@@ -677,7 +718,8 @@ defmodule Arbor.ACP.Adapters.Codex do
         cwd = params["cwd"] || Keyword.get(state.opts, :cwd)
 
         with {:ok, config, additional_directories} <- session_config(params, cwd, state),
-             :ok <- authorize_bound_thread(session_id, cwd, state) do
+             :ok <- authorize_bound_thread(session_id, cwd, state),
+             false <- busy_thread?(state, session_id) do
           state = bind_thread(session_id, cwd, state)
 
           wire_params =
@@ -694,31 +736,124 @@ defmodule Arbor.ACP.Adapters.Codex do
               %{"threadId" => session_id, "excludeTurns" => true}
             end
             |> maybe_put("model", params["model"] || state.model)
-            |> maybe_put("modelProvider", resume_model_provider(state))
+            |> maybe_put(
+              "modelProvider",
+              model_provider(state) || config["model_provider"] || "openai"
+            )
             |> maybe_put("cwd", cwd)
             |> maybe_put("config", config)
-            |> Config.merge_thread_mode_wire_params(mode_id)
+            |> thread_mode(mode_id, params, state)
+            |> runtime_roots(additional_directories)
 
-          {id, state} = next_request_id(state)
-          wire_params = NativeProtocol.overrides(wire_params, params)
-          request = Protocol.encode_request(id, Protocol.method(:thread_resume), wire_params)
+          client_mcp = params["mcpServers"] not in [nil, []]
 
-          state =
-            track_request(state, id, :thread_resume, acp_id, %{
-              session_id: session_id,
-              mode_id: mode_id,
-              additional_directories: additional_directories,
-              page_history: page_history?,
-              resume_overrides: resume_overrides(wire_params)
+          refresh =
+            client_mcp or get_in(state.sessions, [session_id, :client_mcp]) == true or
+              state.closed_sessions[session_id] == :client_mcp
+
+          wire = NativeProtocol.overrides(wire_params, params)
+
+          wire =
+            if refresh and not client_mcp,
+              do: Map.put(wire, "config", Map.put_new(config || %{}, "mcp_servers", %{})),
+              else: wire
+
+          meta = %{
+            session_id: session_id,
+            mode_id: mode_id,
+            additional_directories: additional_directories,
+            page_history: page_history?,
+            client_mcp: client_mcp,
+            resume_overrides: resume_overrides(wire)
+          }
+
+          # Explicit native routing takes precedence over saved settings.
+          explicit_provider = Map.has_key?(NativeProtocol.overrides(%{}, params), "modelProvider")
+          cold = not subscribed_session?(state, session_id)
+
+          restore =
+            not explicit_provider and is_nil(wire["model"]) and
+              is_nil(config["model"]) and is_nil(config["model_reasoning_effort"])
+
+          if refresh or (cold and restore) do
+            probe = %{wire: wire, resume: meta, refresh: refresh, restore: restore}
+
+            reopen_request(state, acp_id, probe, :resume_read, :thread_read, %{
+              "includeTurns" => false
             })
-
-          {:ok, request, state}
+          else
+            send_resume(state, acp_id, meta, wire)
+          end
         else
+          true -> {:error, "Cannot reopen a busy Codex session", state}
           {:error, reason} -> {:error, reason, state}
         end
 
       {:error, reason} ->
         {:error, reason, state}
+    end
+  end
+
+  defp send_resume(state, acp_id, meta, wire) do
+    {id, state} = next_request_id(state)
+    request = Protocol.encode_request(id, Protocol.method(:thread_resume), wire)
+    {:ok, request, track_request(state, id, :thread_resume, acp_id, meta)}
+  end
+
+  defp reopen_request(state, acp_id, probe, type, method, params) do
+    {id, state} = next_request_id(state)
+    params = Map.put(params, "threadId", probe.resume.session_id)
+    request = Protocol.encode_request(id, Protocol.method(method), params)
+    {:ok, request, track_request(state, id, type, acp_id, probe)}
+  end
+
+  defp continue_reopen({:ok, request, state}), do: {:skip_and_write, request, state}
+
+  defp reject_reopen(state, acp_id, message) do
+    {:messages, [error_response(acp_id, %{"code" => -32_602, "message" => message})], state}
+  end
+
+  # Resume overrides are ignored on subscribed threads. Never detach an
+  # unsaved thread or one with work in progress to apply new client servers.
+  defp prepare_reopen(state, acp_id, probe, thread) do
+    status = get_in(thread, ["status", "type"])
+    wire = probe.wire
+
+    wire =
+      if probe.restore and thread["modelProvider"] == wire["modelProvider"] do
+        # Either spelling resets the model and effort, even if unchanged.
+        provider = wire["modelProvider"]
+        wire = Map.delete(wire, "modelProvider")
+
+        case wire["config"] do
+          %{"model_provider" => ^provider} = config ->
+            Map.put(wire, "config", Map.delete(config, "model_provider"))
+
+          _ ->
+            wire
+        end
+      else
+        wire
+      end
+
+    cond do
+      not probe.refresh or status == "notLoaded" ->
+        continue_reopen(send_resume(state, acp_id, probe.resume, wire))
+
+      status != "idle" or not is_binary(thread["path"]) ->
+        reject_reopen(state, acp_id, "Changing MCP servers requires an idle, saved Codex thread")
+
+      true ->
+        continue_reopen(
+          reopen_request(
+            state,
+            acp_id,
+            %{probe | wire: wire},
+            :resume_terminals,
+            :thread_terminals,
+            %{"limit" => 1}
+          )
+        )
     end
   end
 
@@ -806,7 +941,12 @@ defmodule Arbor.ACP.Adapters.Codex do
       state
       | sessions: remaining_sessions,
         pending_client_requests: Map.new(pending),
-        closed_sessions: Map.put(state.closed_sessions, session_id, true),
+        closed_sessions:
+          Map.put(
+            state.closed_sessions,
+            session_id,
+            if(session && session[:client_mcp], do: :client_mcp, else: true)
+          ),
         url_elicitations: Map.new(open_elicitations)
     }
 
@@ -816,6 +956,60 @@ defmodule Arbor.ACP.Adapters.Codex do
   defp closed_session_params?(params, state) do
     session_id = params["threadId"] || params["sessionId"] || get_in(params, ["turn", "threadId"])
     is_binary(session_id) and Map.has_key?(state.closed_sessions, session_id)
+  end
+
+  # Explicit host or client modes win. Let a configured workspace resolve
+  # its own permissions instead of replacing them with the adapter preset.
+  defp thread_mode(wire, mode, params, state) do
+    config = wire["config"] || %{}
+
+    configured =
+      not RuntimeHome.owned?(state.opts, :codex) or
+        Enum.any?(
+          ~w(permissions default_permissions sandbox_mode approval_policy approvals_reviewer),
+          &Map.has_key?(config, &1)
+        )
+
+    requested = params["modeId"] || params["approvalPolicy"] || state.opts[:mode_id]
+
+    if configured and is_nil(requested),
+      do: wire,
+      else: Config.merge_thread_mode_wire_params(wire, mode)
+  end
+
+  defp runtime_roots(wire, []), do: wire
+
+  defp runtime_roots(wire, roots),
+    do: Map.put(wire, "runtimeWorkspaceRoots", Enum.uniq([wire["cwd"] | roots]))
+
+  defp resolved_policy?(result) do
+    Enum.any?([result, result["settings"], result["threadSettings"]], fn
+      settings when is_map(settings) ->
+        is_map(settings["activePermissionProfile"]) or is_map(settings["sandbox"]) or
+          is_map(settings["sandboxPolicy"]) or Map.has_key?(settings, "approvalPolicy")
+
+      _ ->
+        false
+    end)
+  end
+
+  defp turn_mode(wire, session, state, roots) do
+    if session[:inherit_policy] do
+      if get_in(initialize_params(state.opts), ["capabilities", "experimentalApi"]) == true or
+           roots != [] do
+        Map.put(
+          wire,
+          "runtimeWorkspaceRoots",
+          Enum.uniq(Enum.filter([wire["cwd"] | roots], &is_binary/1))
+        )
+      else
+        wire
+      end
+    else
+      mode = session[:mode_id] || state.mode_id || Config.default_mode()
+      wire = Config.merge_turn_mode_wire_params(wire, mode, roots)
+      Config.apply_workspace_settings(wire, codex_config(state.opts))
+    end
   end
 
   defp translate_user_prompt(input_items, acp_id, session_id, session, params, state) do
@@ -834,10 +1028,7 @@ defmodule Arbor.ACP.Adapters.Codex do
           |> maybe_put("effort", session[:reasoning_effort] || state.reasoning_effort)
           |> maybe_put("serviceTier", service_tier_for_session(session, state))
           |> maybe_put("cwd", cwd)
-          |> Config.merge_turn_mode_wire_params(
-            session[:mode_id] || state.mode_id || Config.default_mode(),
-            additional_directories
-          )
+          |> turn_mode(session, state, additional_directories)
 
         request =
           Protocol.encode_request(
@@ -1102,6 +1293,8 @@ defmodule Arbor.ACP.Adapters.Codex do
   def translate_inbound(line, state) do
     case Jason.decode(line) do
       {:ok, event} when is_map(event) ->
+        state = observe_unload(event, state)
+
         translated =
           case Protocol.classify_inbound(event) do
             {:response, id, reply} ->
@@ -1157,6 +1350,31 @@ defmodule Arbor.ACP.Adapters.Codex do
         {:skip, state}
     end
   end
+
+  # The notLoaded event can arrive on either side of the unsubscribe reply.
+  defp observe_unload(
+         %{
+           "method" => "thread/status/changed",
+           "params" => %{"threadId" => sid, "status" => %{"type" => "notLoaded"}}
+         },
+         state
+       ) do
+    pending =
+      Map.new(state.pending_requests, fn
+        {id, %{type: :resume_detach, meta: %{resume: %{session_id: ^sid}}} = entry} ->
+          {id, %{entry | meta: Map.put(entry.meta, :unloaded, true)}}
+
+        {id, %{type: :thread_resume, meta: %{session_id: ^sid, unloaded: false}} = entry} ->
+          {id, put_in(entry, [:meta, :unloaded], true)}
+
+        pair ->
+          pair
+      end)
+
+    %{state | pending_requests: pending}
+  end
+
+  defp observe_unload(_, state), do: state
 
   defp handle_response(state, id, reply) do
     case Map.pop(state.pending_requests, id) do
@@ -1230,6 +1448,99 @@ defmodule Arbor.ACP.Adapters.Codex do
 
   defp handle_typed_response(:logout, _entry, _reply, state), do: {:skip, state}
 
+  defp handle_typed_response(:resume_read, %{acp_id: acp_id, meta: probe}, reply, state) do
+    sid = probe.resume.session_id
+
+    case reply do
+      {:ok, %{"thread" => %{"id" => ^sid} = thread}} ->
+        prepare_reopen(state, acp_id, probe, thread)
+
+      _ when probe.refresh ->
+        reject_reopen(state, acp_id, "Cannot verify Codex thread for MCP refresh")
+
+      _ ->
+        # Keep the current provider if the saved provider is unknown.
+        continue_reopen(send_resume(state, acp_id, probe.resume, probe.wire))
+    end
+  end
+
+  defp handle_typed_response(
+         :resume_terminals,
+         %{acp_id: acp_id, meta: probe},
+         {:ok, %{"data" => []}},
+         state
+       ) do
+    continue_reopen(
+      reopen_request(state, acp_id, probe, :resume_history, :thread_turns_list, %{
+        "limit" => 1,
+        "itemsView" => "notLoaded"
+      })
+    )
+  end
+
+  # A planned rollout path alone does not prove the thread is persisted.
+  defp handle_typed_response(
+         :resume_history,
+         %{acp_id: acp_id, meta: probe},
+         {:ok, %{"data" => data}},
+         state
+       )
+       when is_list(data) do
+    if busy_thread?(state, probe.resume.session_id) do
+      reject_reopen(state, acp_id, "Cannot detach a busy Codex session")
+    else
+      continue_reopen(
+        reopen_request(state, acp_id, probe, :resume_detach, :thread_unsubscribe, %{})
+      )
+    end
+  end
+
+  defp handle_typed_response(
+         :resume_detach,
+         %{acp_id: acp_id, meta: probe},
+         {:ok, %{"status" => status}},
+         state
+       )
+       when status in ["unsubscribed", "notSubscribed", "notLoaded"] do
+    meta = Map.put(probe.resume, :unloaded, status == "notLoaded" or probe[:unloaded] == true)
+    continue_reopen(send_resume(state, acp_id, meta, probe.wire))
+  end
+
+  defp handle_typed_response(type, %{acp_id: acp_id}, _, state)
+       when type in [:resume_history, :resume_terminals, :resume_detach] do
+    reject_reopen(
+      state,
+      acp_id,
+      "Cannot refresh MCP servers until the Codex thread is saved and background terminals have stopped"
+    )
+  end
+
+  defp handle_typed_response(
+         :thread_resume,
+         %{acp_id: acp_id, meta: %{unloaded: false}},
+         {:ok, _},
+         state
+       ) do
+    reject_reopen(state, acp_id, "Codex kept the previous MCP servers loaded")
+  end
+
+  # After detaching, a failed resume leaves no subscription for future
+  # prompts. Keep the binding but require a fresh load before accepting work.
+  defp handle_typed_response(
+         :thread_resume,
+         %{acp_id: acp_id, meta: %{unloaded: _, session_id: sid}},
+         {:error, error},
+         state
+       ) do
+    state = %{
+      state
+      | sessions: Map.delete(state.sessions, sid),
+        closed_sessions: Map.put(state.closed_sessions, sid, :client_mcp)
+    }
+
+    {:messages, [error_response(acp_id, error)], state}
+  end
+
   defp handle_typed_response(type, %{acp_id: acp_id} = entry, {:ok, result}, state)
        when type in [:thread_start, :thread_resume] do
     thread = result["thread"] || %{}
@@ -1243,6 +1554,8 @@ defmodule Arbor.ACP.Adapters.Codex do
     session =
       session_from_result(session_id, result, state)
       |> Map.put(:mode_id, mode_id)
+      |> Map.put(:inherit_policy, resolved_policy?(result))
+      |> Map.put(:client_mcp, meta[:client_mcp] == true)
       |> Map.put(:additional_directories, meta[:additional_directories] || [])
 
     state = Sessions.put(state, session_id, session)
@@ -1267,15 +1580,8 @@ defmodule Arbor.ACP.Adapters.Codex do
 
       request_older_turns(acp_id, cursor, meta, state)
     else
-      replay_messages =
-        if type == :thread_resume do
-          Content.replay_turns(session_id, initial_turns(result))
-        else
-          []
-        end
-
-      response = Envelope.response(acp_id, session_result(session_id, result, session, state))
-      {:messages, replay_messages ++ [response], state}
+      turns = if type == :thread_resume, do: initial_turns(result), else: []
+      replay_history(acp_id, session_id, session, result, turns, state)
     end
   end
 
@@ -1351,6 +1657,26 @@ defmodule Arbor.ACP.Adapters.Codex do
          state
        ) do
     {:messages, [error_response(acp_id, error)], state}
+  end
+
+  defp handle_typed_response(:child_history, %{acp_id: acp_id, meta: meta}, reply, state) do
+    [id | rest] = meta.children
+    sid = meta.session_id
+
+    histories =
+      with {:ok,
+            %{
+              "thread" => %{"id" => ^id, "parentThreadId" => ^sid, "cwd" => cwd, "turns" => turns}
+            }} <- reply,
+           true <- is_binary(cwd) and is_list(turns),
+           bound when is_binary(bound) <- thread_binding(sid, state),
+           true <- same_workspace?(bound, cwd, state.opts) do
+        Map.put(meta.histories, id, turns)
+      else
+        _ -> meta.histories
+      end
+
+    replay_children(acp_id, %{meta | children: rest, histories: histories}, state)
   end
 
   defp handle_typed_response(:thread_turns_list, %{acp_id: acp_id} = entry, reply, state) do
@@ -1469,13 +1795,13 @@ defmodule Arbor.ACP.Adapters.Codex do
     session_id = Sessions.thread_id(thread, params)
     session = session_from_result(session_id, params, state)
 
-    approved =
-      case Map.fetch(state.sessions, session_id) do
-        {:ok, existing} -> existing[:additional_directories] || []
-        :error -> []
-      end
+    existing = Map.get(state.sessions, session_id, %{})
 
-    session = Map.put(session, :additional_directories, approved)
+    session =
+      Map.put(session, :additional_directories, existing[:additional_directories] || [])
+      |> Map.put(:client_mcp, existing[:client_mcp] == true)
+      |> Map.put(:inherit_policy, existing[:inherit_policy] == true)
+
     {:skip, Sessions.put(state, session_id, session)}
   end
 
@@ -1488,6 +1814,7 @@ defmodule Arbor.ACP.Adapters.Codex do
         model = settings["model"] || session[:model]
 
         session
+        |> Map.put(:inherit_policy, resolved_policy?(params) or session[:inherit_policy] == true)
         |> Map.put(:model, model)
         |> Map.put(:reasoning_effort, effort)
         |> Map.put(
@@ -2459,15 +2786,63 @@ defmodule Arbor.ACP.Adapters.Codex do
   # Pages arrive newest-first; reversed, they precede the initial page.
   defp finish_older_turns(acp_id, meta, state) do
     turns = Enum.reverse(meta.older_turns) ++ initial_turns(meta.result)
-    replay_messages = Content.replay_turns(meta.session_id, turns)
+    replay_history(acp_id, meta.session_id, meta.session, meta.result, turns, state)
+  end
 
-    response =
-      Envelope.response(
-        acp_id,
-        session_result(meta.session_id, meta.result, meta.session, state)
-      )
+  # Read each direct child at most once. Do not follow nested references
+  # or replay text from a different parent or workspace.
+  defp replay_history(acp_id, sid, session, result, turns, state) do
+    children =
+      for turn <- turns,
+          %{"type" => "subAgentActivity", "agentThreadId" => id} <- turn["items"] || [],
+          is_binary(id) and id != sid,
+          uniq: true,
+          do: id
 
-    {:messages, replay_messages ++ [response], state}
+    response = Envelope.response(acp_id, session_result(sid, result, session, state))
+
+    replay_children(
+      acp_id,
+      %{
+        session_id: sid,
+        turns: turns,
+        response: response,
+        children: Enum.take(children, 32),
+        histories: %{}
+      },
+      state
+    )
+  end
+
+  defp replay_children(acp_id, %{children: [child | _]} = meta, state) do
+    {id, state} = next_request_id(state)
+
+    request =
+      Protocol.encode_request(id, Protocol.method(:thread_read), %{
+        "threadId" => child,
+        "includeTurns" => true
+      })
+
+    {:skip_and_write, request, track_request(state, id, :child_history, acp_id, meta)}
+  end
+
+  defp replay_children(_acp_id, meta, state) do
+    {turns, _} =
+      Enum.map_reduce(meta.turns, meta.histories, fn turn, histories ->
+        {items, histories} =
+          Enum.map_reduce(turn["items"] || [], histories, fn
+            %{"type" => "subAgentActivity", "agentThreadId" => id} = item, acc ->
+              {history, acc} = Map.pop(acc, id, [])
+              {Map.put(item, "childTurns", history), acc}
+
+            item, acc ->
+              {item, acc}
+          end)
+
+        {Map.put(turn, "items", items), histories}
+      end)
+
+    {:messages, Content.replay_turns(meta.session_id, turns) ++ [meta.response], state}
   end
 
   # State helpers
@@ -2894,7 +3269,7 @@ defmodule Arbor.ACP.Adapters.Codex do
       {:ok, mode_id} ->
         {:ok,
          %{
-           session: %{mode_id: mode_id},
+           session: %{mode_id: mode_id, inherit_policy: false},
            state: %{mode_id: mode_id}
          }}
 
@@ -3254,8 +3629,6 @@ defmodule Arbor.ACP.Adapters.Codex do
 
   defp model_provider(state),
     do: Keyword.get(state.opts, :model_provider) || System.get_env("MODEL_PROVIDER")
-
-  defp resume_model_provider(state), do: model_provider(state) || "openai"
 
   # The thread/resume parameters a session reads back from the resume result,
   # for a resume answered through thread/read. `cwd` is ACP-owned and cannot

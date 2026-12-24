@@ -138,10 +138,11 @@
                 "/tmp/project" => %{"trust_level" => "trusted"},
                 "/tmp/vendor" => %{"trust_level" => "trusted"}
               },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
+              "sandbox_workspace_write" => %{"writable_roots" => []}
             },
             "cwd" => "/tmp/project",
             "modelProvider" => "custom-gateway",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor"],
             "sandbox" => "workspace-write"
           }
         }

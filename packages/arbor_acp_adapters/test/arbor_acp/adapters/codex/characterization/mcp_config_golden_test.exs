@@ -1374,7 +1374,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
         opened(trust_authorized_workspaces: true) ++
           [
             {:note,
-             "Entries are trimmed and deduplicated; one equal to cwd is dropped. The surviving directories reach config.sandbox_workspace_write, config.projects, and the next turn/start"},
+             "Entries are trimmed and deduplicated; one equal to cwd is dropped. The surviving directories reach runtimeWorkspaceRoots, config.projects, and the next turn/start"},
             session_new(%{
               "cwd" => @cwd,
               "mcpServers" => [],
@@ -1396,8 +1396,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                  "/tmp/project" => %{"trust_level" => "trusted"},
                  "/tmp/shared" => %{"trust_level" => "trusted"},
                  "/tmp/vendor" => %{"trust_level" => "trusted"}
-               },
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor", "/tmp/shared"]}
+               }
              }
 
       assert %{"method" => "turn/start", "params" => %{"sandboxPolicy" => sandbox_policy}} =
@@ -1420,9 +1419,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
       transcript =
         CodexGolden.assert_golden(@area, "meta_additional_roots_fallback_is_used", steps)
 
-      assert thread_config(transcript) == %{
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
-             }
+      assert thread_write(transcript)["params"]["runtimeWorkspaceRoots"] == [@cwd, "/tmp/vendor"]
     end
 
     test "additional_directories_only_cwd_emits_no_sandbox_section" do
@@ -1536,8 +1533,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                "projects" => %{
                  "/tmp/project" => %{"trust_level" => "trusted"},
                  "/tmp/vendor" => %{"trust_level" => "trusted"}
-               },
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
+               }
              }
 
       assert %{"params" => %{"sandboxPolicy" => %{"writableRoots" => ["/tmp/vendor"]}}} =
@@ -1576,10 +1572,10 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
           steps
         )
 
-      assert [%{"params" => %{"config" => config}}, %{"params" => second_params}] =
+      assert [%{"params" => %{"runtimeWorkspaceRoots" => roots}}, %{"params" => second_params}] =
                Enum.filter(CodexGolden.writes(transcript), &(&1["method"] == "thread/start"))
 
-      assert config == %{"sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}}
+      assert roots == [@cwd, "/tmp/vendor"]
       refute Map.has_key?(second_params, "config")
 
       assert %{"params" => %{"sandboxPolicy" => %{"writableRoots" => ["/tmp/vendor"]}}} =
@@ -1738,7 +1734,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "mcpServers" => [@http_server],
               "additionalDirectories" => ["/tmp/vendor"]
             }),
-            thread_resume_reply()
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc")
           ]
 
       transcript =
@@ -1775,7 +1772,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "mcpServers" => [@stdio_server]
             }),
-            thread_resume_reply()
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc")
           ]
 
       transcript =
@@ -1804,7 +1802,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "additionalDirectories" => ["/tmp/vendor"]
             }),
-            thread_resume_reply(),
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc"),
             prompt("thread-abc", "list the vendored packages")
           ]
 
@@ -1815,9 +1814,10 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
           steps
         )
 
-      assert thread_config(transcript, "thread/resume") == %{
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
-             }
+      assert thread_write(transcript, "thread/resume")["params"]["runtimeWorkspaceRoots"] == [
+               @cwd,
+               "/tmp/vendor"
+             ]
 
       assert %{"params" => %{"sandboxPolicy" => %{"writableRoots" => ["/tmp/vendor"]}}} =
                thread_write(transcript, "turn/start")
@@ -1832,7 +1832,8 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "additionalDirectories" => ["/tmp/vendor", "/tmp/shared"]
             }),
-            thread_resume_reply(),
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc"),
             prompt("thread-abc", "list the shared packages")
           ]
 
@@ -1843,12 +1844,12 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
           steps
         )
 
-      assert %{"params" => %{"excludeTurns" => true, "config" => config}} =
-               thread_write(transcript, "thread/resume")
-
-      assert config == %{
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor", "/tmp/shared"]}
-             }
+      assert %{
+               "params" => %{
+                 "excludeTurns" => true,
+                 "runtimeWorkspaceRoots" => [@cwd, "/tmp/vendor", "/tmp/shared"]
+               }
+             } = thread_write(transcript, "thread/resume")
 
       assert %{
                "params" => %{
@@ -1869,13 +1870,15 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "cwd" => @cwd,
               "_meta" => %{"additionalRoots" => ["/tmp/vendor"]}
             }),
-            thread_resume_reply(),
+            CodexGolden.saved_thread(3, "thread-abc"),
+            thread_resume_reply(4, "thread-abc"),
             session_resume(%{
               "sessionId" => "thread-def",
               "cwd" => @cwd,
               "_meta" => %{"additionalRoots" => ["/tmp/shared"]}
             }),
-            thread_resume_reply(4, "thread-def")
+            CodexGolden.saved_thread(5, "thread-def"),
+            thread_resume_reply(6, "thread-def")
           ]
 
       transcript =
@@ -1889,18 +1892,14 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                %{
                  "params" => %{
                    "threadId" => "thread-abc",
-                   "config" => %{
-                     "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
-                   }
+                   "runtimeWorkspaceRoots" => [@cwd, "/tmp/vendor"]
                  }
                },
                %{
                  "params" => %{
                    "threadId" => "thread-def",
                    "excludeTurns" => true,
-                   "config" => %{
-                     "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/shared"]}
-                   }
+                   "runtimeWorkspaceRoots" => [@cwd, "/tmp/shared"]
                  }
                }
              ] = Enum.filter(CodexGolden.writes(transcript), &(&1["method"] == "thread/resume"))
@@ -1916,8 +1915,10 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
             {:note,
              "Without a cwd param both handlers fall back to the :cwd option, which is also their only workspace root"},
             session_load(%{"sessionId" => "thread-abc"}),
+            CodexGolden.saved_thread(3, "thread-abc"),
             session_resume(%{"sessionId" => "thread-def"}),
-            session_load(%{"sessionId" => "thread-abc", "cwd" => "/tmp/other"}, 22)
+            CodexGolden.saved_thread(5, "thread-def"),
+            session_load(%{"sessionId" => "thread-other", "cwd" => "/tmp/other"}, 22)
           ]
 
       transcript =
@@ -1944,7 +1945,9 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
           [
             {:note, "The configured provider replaces the \"openai\" resume default"},
             session_load(%{"sessionId" => "thread-abc", "cwd" => @cwd}),
-            session_resume(%{"sessionId" => "thread-abc", "cwd" => @cwd})
+            CodexGolden.saved_thread(3, "thread-abc"),
+            session_resume(%{"sessionId" => "thread-def", "cwd" => @cwd}),
+            CodexGolden.saved_thread(5, "thread-def")
           ]
 
       transcript =
@@ -1969,7 +1972,9 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
              "A gateway login sets both the thread/resume modelProvider and the matching config.model_providers entry"},
             gateway_authenticate(),
             session_resume(%{"sessionId" => "thread-abc", "cwd" => @cwd}),
-            session_load(%{"sessionId" => "thread-abc", "cwd" => @cwd})
+            CodexGolden.saved_thread(3, "thread-abc"),
+            session_load(%{"sessionId" => "thread-def", "cwd" => @cwd}),
+            CodexGolden.saved_thread(5, "thread-def")
           ]
 
       transcript =
@@ -2016,12 +2021,14 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
               "mcpServers" => [@http_server],
               "additionalDirectories" => ["/srv/load/vendor"]
             }),
+            CodexGolden.saved_thread(3, "thread-abc"),
             session_resume(%{
               "sessionId" => "thread-def",
               "cwd" => "/srv/resume",
               "mcpServers" => [@stdio_server],
               "additionalDirectories" => ["/srv/resume/vendor"]
-            })
+            }),
+            CodexGolden.saved_thread(5, "thread-def")
           ]
 
       transcript =
@@ -2051,18 +2058,18 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                %{
                  "params" => %{
                    "cwd" => "/srv/load",
+                   "runtimeWorkspaceRoots" => ["/srv/load", "/srv/load/vendor"],
                    "config" => %{
-                     "mcp_servers" => %{"remote_tools" => _},
-                     "sandbox_workspace_write" => %{"writable_roots" => ["/srv/load/vendor"]}
+                     "mcp_servers" => %{"remote_tools" => _}
                    }
                  }
                },
                %{
                  "params" => %{
                    "cwd" => "/srv/resume",
+                   "runtimeWorkspaceRoots" => ["/srv/resume", "/srv/resume/vendor"],
                    "config" => %{
-                     "mcp_servers" => %{"local_tools" => _},
-                     "sandbox_workspace_write" => %{"writable_roots" => ["/srv/resume/vendor"]}
+                     "mcp_servers" => %{"local_tools" => _}
                    }
                  }
                }
@@ -2139,9 +2146,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
           steps
         )
 
-      assert thread_config(transcript) == %{
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
-             }
+      assert thread_write(transcript)["params"]["runtimeWorkspaceRoots"] == [@cwd, "/tmp/vendor"]
     end
 
     test "trust_authorized_workspaces_overrides_preconfigured_project_entry" do
@@ -2177,8 +2182,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                  "/tmp/legacy" => %{"trust_level" => "untrusted"},
                  "/tmp/project" => %{"trust_level" => "trusted"},
                  "/tmp/vendor" => %{"trust_level" => "trusted"}
-               },
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
+               }
              }
     end
 
@@ -2239,7 +2243,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
         ) ++
           [
             {:note,
-             "projects and writable_roots are merged (writable_roots deduplicated); session mcpServers replace the whole preconfigured mcp_servers map"},
+             "projects are merged and host writable_roots stay separate; session mcpServers replace the whole preconfigured mcp_servers map"},
             session_new(%{
               "cwd" => @cwd,
               "mcpServers" => [@http_server],
@@ -2266,7 +2270,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
 
       assert config["sandbox_workspace_write"] == %{
                "network_access" => true,
-               "writable_roots" => ["/tmp/cache", "/tmp/vendor", "/tmp/shared"]
+               "writable_roots" => ["/tmp/cache", "/tmp/vendor"]
              }
 
       assert Map.keys(config["mcp_servers"]) == ["remote_tools"]
@@ -2316,7 +2320,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
         CodexGolden.assert_golden(@area, "writable_roots_string_is_wrapped_into_list", steps)
 
       assert thread_config(transcript) == %{
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/cache", "/tmp/vendor"]}
+               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/cache"]}
              }
     end
 
@@ -2351,7 +2355,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                Enum.filter(CodexGolden.writes(transcript), &(&1["method"] == "thread/start"))
 
       assert merged == %{
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/cache", "/tmp/vendor"]}
+               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/cache"]}
              }
 
       assert untouched == codex_config
@@ -2432,7 +2436,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
                  "/tmp/project" => %{"trust_level" => "trusted"},
                  "/tmp/vendor" => %{"trust_level" => "trusted"}
                },
-               "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}
+               "sandbox_workspace_write" => %{"writable_roots" => []}
              }
     end
 
@@ -2546,7 +2550,7 @@ defmodule Arbor.ACP.Adapters.Codex.McpConfigGoldenTest do
      }}
   end
 
-  defp thread_resume_reply(native_id \\ 3, thread_id \\ "thread-abc") do
+  defp thread_resume_reply(native_id, thread_id) do
     {:inbound,
      %{
        "id" => native_id,

@@ -9,6 +9,7 @@ defmodule Mix.Tasks.Acp.Compat.Check do
 
   The task never installs agents or mutates the manifest. A non-zero exit means
   the catalog, registry, or an adapter reference repository needs review.
+  Registry version bumps alone are report-only.
   """
 
   use Mix.Task
@@ -41,7 +42,7 @@ defmodule Mix.Tasks.Acp.Compat.Check do
 
       print_report(report, opts)
 
-      if report.drift != [] or report.errors != [] do
+      if Arbor.ACP.Compat.blocking?(report) do
         Mix.raise("ACP compatibility drift detected")
       end
     end

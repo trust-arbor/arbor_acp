@@ -3912,11 +3912,12 @@ defmodule Arbor.ACP.Adapters.Codex.SessionUpdatesGoldenTest do
              "id" => 11,
              "params" => %{"sessionId" => @session, "cwd" => "/tmp/project", "mcpServers" => []}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "replayed items precede the session/load response and are marked _meta.ex_mcp.replay"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{
@@ -3979,14 +3980,15 @@ defmodule Arbor.ACP.Adapters.Codex.SessionUpdatesGoldenTest do
     assert [
              _,
              _,
-             %{"id" => 3, "method" => "thread/resume", "params" => %{"threadId" => @session}}
+             %{"id" => 3, "method" => "thread/read"},
+             %{"id" => 4, "method" => "thread/resume", "params" => %{"threadId" => @session}}
            ] =
              Enum.drop(CodexGolden.writes(transcript), 1)
 
     messages = CodexGolden.messages(transcript)
-    assert length(messages) == 6
+    assert length(messages) == 7
 
-    assert Enum.all?(Enum.take(messages, 5), fn message ->
+    assert Enum.all?(Enum.take(messages, 6), fn message ->
              get_in(message, ["params", "update", "_meta", "ex_mcp", "replay"]) == true
            end)
 
@@ -4003,11 +4005,12 @@ defmodule Arbor.ACP.Adapters.Codex.SessionUpdatesGoldenTest do
              "id" => 11,
              "params" => %{"sessionId" => @session, "cwd" => "/tmp/project", "mcpServers" => []}
            }},
+          CodexGolden.saved_thread(3, "thread-abc"),
           {:note,
            "replayed reasoning reads text before summary (a summary list is passed through as-is, unlike the live item/completed path which joins content/summary); an item with neither replays an empty thought"},
           {:inbound,
            %{
-             "id" => 3,
+             "id" => 4,
              "result" => %{
                "model" => "gpt-5",
                "thread" => %{

@@ -106,6 +106,32 @@
       writes: [
         %{
           "id" => 3,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-abc"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 3,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-abc",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 4,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -135,14 +161,40 @@
       message: %{
         "id" => 20,
         "method" => "session/load",
-        "params" => %{"cwd" => "/tmp/project", "sessionId" => "thread-abc"}
+        "params" => %{"cwd" => "/tmp/project", "sessionId" => "thread-def"}
       }
     },
     result: %{
       tag: :ok,
       writes: [
         %{
-          "id" => 4,
+          "id" => 5,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-def"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 5,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-def",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 6,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -164,7 +216,7 @@
             },
             "modelProvider" => "custom-gateway",
             "sandbox" => "workspace-write",
-            "threadId" => "thread-abc"
+            "threadId" => "thread-def"
           }
         }
       ]

@@ -84,7 +84,7 @@
   %Arbor.ACP.Test.CodexGolden.Entry{
     step: %{
       kind: :note,
-      text: "projects and writable_roots are merged (writable_roots deduplicated); session mcpServers replace the whole preconfigured mcp_servers map"
+      text: "projects are merged and host writable_roots stay separate; session mcpServers replace the whole preconfigured mcp_servers map"
     },
     result: %{}
   },
@@ -132,10 +132,11 @@
               },
               "sandbox_workspace_write" => %{
                 "network_access" => true,
-                "writable_roots" => ["/tmp/cache", "/tmp/vendor", "/tmp/shared"]
+                "writable_roots" => ["/tmp/cache", "/tmp/vendor"]
               }
             },
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor", "/tmp/shared"],
             "sandbox" => "workspace-write"
           }
         }

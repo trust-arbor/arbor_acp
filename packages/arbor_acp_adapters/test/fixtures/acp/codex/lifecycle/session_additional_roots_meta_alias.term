@@ -105,10 +105,10 @@
               "projects" => %{
                 "/tmp/alias" => %{"trust_level" => "trusted"},
                 "/tmp/project" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/alias"]}
+              }
             },
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/alias"],
             "sandbox" => "workspace-write"
           }
         }
@@ -279,6 +279,32 @@
       writes: [
         %{
           "id" => 4,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-load"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 4,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-load",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 5,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -286,8 +312,7 @@
               "projects" => %{
                 "/tmp/project" => %{"trust_level" => "trusted"},
                 "/tmp/shared" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/shared"]}
+              }
             },
             "cwd" => "/tmp/project",
             "initialTurnsPage" => %{
@@ -296,6 +321,7 @@
               "sortDirection" => "desc"
             },
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/shared"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-load"
           }
@@ -307,7 +333,7 @@
     step: %{
       kind: :inbound,
       message: %{
-        "id" => 4,
+        "id" => 5,
         "result" => %{
           "model" => "gpt-5",
           "thread" => %{"cwd" => "/tmp/project", "id" => "thread-load", "updatedAt" => 1700000000}
@@ -465,7 +491,33 @@
       tag: :ok,
       writes: [
         %{
-          "id" => 5,
+          "id" => 6,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-res"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 6,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-res",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 7,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -473,12 +525,12 @@
               "projects" => %{
                 "/tmp/other" => %{"trust_level" => "trusted"},
                 "/tmp/project" => %{"trust_level" => "trusted"}
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/tmp/other"]}
+              }
             },
             "cwd" => "/tmp/project",
             "excludeTurns" => true,
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/other"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-res"
           }
@@ -490,7 +542,7 @@
     step: %{
       kind: :inbound,
       message: %{
-        "id" => 5,
+        "id" => 7,
         "result" => %{
           "model" => "gpt-5",
           "thread" => %{"cwd" => "/tmp/project", "id" => "thread-res", "updatedAt" => 1700000000}
@@ -651,7 +703,7 @@
       tag: :ok,
       writes: [
         %{
-          "id" => 6,
+          "id" => 8,
           "method" => "turn/start",
           "params" => %{
             "approvalPolicy" => "on-request",

@@ -166,14 +166,19 @@ defmodule Arbor.ACP.Test.CodexNative do
         initialize_timeout: 30_000,
         pending_request_timeout: 30_000,
         handler_request_timeout: 45_000,
-        adapter_opts: [
-          codex_path: launch,
-          cwd: root,
-          workspace_roots: [root],
-          process_group: true,
-          env: env,
-          native_initialize_params: %{"capabilities" => %{"experimentalApi" => true}}
-        ]
+        adapter_opts:
+          [
+            trusted_mcp_servers: Keyword.get(opts, :trusted_mcp_servers, []),
+            codex_path: launch,
+            cwd: root,
+            workspace_roots: [root],
+            process_group: true,
+            env: env
+          ] ++
+            if(Keyword.get(opts, :default_handshake, false),
+              do: [],
+              else: [native_initialize_params: %{"capabilities" => %{"experimentalApi" => true}}]
+            )
       )
 
     Process.unlink(client)

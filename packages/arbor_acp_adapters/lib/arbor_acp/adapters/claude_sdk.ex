@@ -51,6 +51,11 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       removes the home. Caller-owned homes and their history survive close. Existing `~/.claude` logins and settings
       are invisible unless this option or `:trust_workspace_config` is set.
 
+  For a Write approval, `:write_preview` may be a function accepting a
+  resolved in-workspace path and returning `{:ok, text}` or `{:error, reason}`.
+  The host must authorize disclosure and bound the read. Only UTF-8 text
+  without NUL bytes up to 1 MiB is displayed. The default performs no reads.
+
   The `mcpServers` of `session/new`, `session/load`, `session/resume` and
   `session/fork` are not attached: the Claude Code process is already running.
   `capabilities/0` therefore advertises no MCP transport and sets
@@ -1917,6 +1922,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
               Map.put(state.pending_starts, session_id, %{
                 init_id: request_id,
                 settings_id: settings_id,
+                fresh: is_nil(opts[:resume]),
+                applied_model: nil,
                 init: :pending,
                 settings: :pending,
                 request: nil,
@@ -2106,9 +2113,23 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       case Jason.decode(String.trim(line)) do
         {:ok, %{"type" => "control_response", "response" => %{"request_id" => id} = response}} ->
           cond do
-            id == start.init_id -> %{start | init: init_outcome(response)}
-            id == start.settings_id -> %{start | settings: settings_outcome(response)}
-            true -> start
+            id == start.init_id ->
+              %{start | init: init_outcome(response)}
+
+            id == start.settings_id ->
+              model =
+                case response do
+                  %{"response" => %{"applied" => %{"model" => value}}} when is_binary(value) ->
+                    value
+
+                  _ ->
+                    nil
+                end
+
+              %{start | settings: settings_outcome(response), applied_model: model}
+
+            true ->
+              start
           end
 
         {:ok, _event} ->
@@ -2195,6 +2216,44 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
       "there would not apply. Fix the settings and start the session again."
   end
 
+  # Initialization and get_settings may arrive in either order. Reconcile
+  # their answers before releasing the reply and any held option updates.
+  defp apply_start_model(
+         %{model: current} = state,
+         %{fresh: true, applied_model: applied, request: %{result: result} = request} = start,
+         messages
+       )
+       when current in [nil, "default"] and is_binary(applied) and applied != "" do
+    rows =
+      Enum.filter(state.available_models, fn row ->
+        is_binary(row["value"]) and (row["resolvedModel"] || row["value"]) == applied
+      end)
+
+    row = Enum.find(rows, &(&1["value"] == "default")) || List.first(rows)
+
+    if row do
+      state = %{state | model: row["value"]}
+      options = Mapper.config_options(state)
+
+      refresh = fn
+        %{"params" => %{"update" => %{"sessionUpdate" => "config_option_update"}}} = msg ->
+          put_in(msg, ["params", "update", "configOptions"], options)
+
+        msg ->
+          msg
+      end
+
+      request = %{request | result: Map.put(result, "configOptions", options)}
+
+      {state, %{start | request: request, held: Enum.map(start.held, refresh)},
+       Enum.map(messages, refresh)}
+    else
+      {state, start, messages}
+    end
+  end
+
+  defp apply_start_model(state, start, messages), do: {state, start, messages}
+
   # Applies the start's outcome to what one inbound line produced.
   defp settle_start(result, session_id) do
     {messages, state} =
@@ -2215,6 +2274,8 @@ defmodule Arbor.ACP.Adapters.ClaudeSDK do
 
           :ok ->
             state = %{state | pending_starts: drop_start(state.pending_starts, session_id)}
+
+            {state, start, messages} = apply_start_model(state, start, messages)
 
             reply =
               case start.request do

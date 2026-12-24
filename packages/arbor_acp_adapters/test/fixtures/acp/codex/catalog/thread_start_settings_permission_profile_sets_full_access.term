@@ -263,13 +263,10 @@
           "id" => 4,
           "method" => "turn/start",
           "params" => %{
-            "approvalPolicy" => "never",
-            "approvalsReviewer" => "user",
             "cwd" => "/tmp/project",
             "effort" => "medium",
             "input" => [%{"text" => "hi", "text_elements" => [], "type" => "text"}],
             "model" => "gpt-5",
-            "sandboxPolicy" => %{"type" => "dangerFullAccess"},
             "summary" => "auto",
             "threadId" => "thread-abc"
           }

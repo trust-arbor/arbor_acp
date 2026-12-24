@@ -90,10 +90,35 @@
       writes: [
         %{
           "id" => 3,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-abc"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 3,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-abc",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 4,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
-            "config" => %{"sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}},
             "cwd" => "/tmp/project",
             "initialTurnsPage" => %{
               "itemsView" => "full",
@@ -101,6 +126,7 @@
               "sortDirection" => "desc"
             },
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-abc"
           }
@@ -112,7 +138,7 @@
     step: %{
       kind: :inbound,
       message: %{
-        "id" => 3,
+        "id" => 4,
         "result" => %{
           "model" => "gpt-5",
           "thread" => %{
@@ -298,14 +324,40 @@
       tag: :ok,
       writes: [
         %{
-          "id" => 4,
+          "id" => 5,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-def"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 5,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-def",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 6,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
-            "config" => %{"sandbox_workspace_write" => %{"writable_roots" => ["/tmp/shared"]}},
             "cwd" => "/tmp/project",
             "excludeTurns" => true,
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/shared"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-def"
           }
@@ -317,7 +369,7 @@
     step: %{
       kind: :inbound,
       message: %{
-        "id" => 4,
+        "id" => 6,
         "result" => %{
           "model" => "gpt-5",
           "thread" => %{

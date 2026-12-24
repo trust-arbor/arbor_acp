@@ -86,8 +86,8 @@
           "method" => "thread/start",
           "params" => %{
             "approvalPolicy" => "on-request",
-            "config" => %{"sandbox_workspace_write" => %{"writable_roots" => ["/tmp/vendor"]}},
             "cwd" => "/tmp/project",
+            "runtimeWorkspaceRoots" => ["/tmp/project", "/tmp/vendor"],
             "sandbox" => "workspace-write"
           }
         }

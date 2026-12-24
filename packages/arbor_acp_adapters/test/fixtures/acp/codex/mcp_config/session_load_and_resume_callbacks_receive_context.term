@@ -105,6 +105,32 @@
       writes: [
         %{
           "id" => 3,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-abc"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 3,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-abc",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 4,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -114,8 +140,7 @@
                   "http_headers" => %{"Authorization" => "Bearer token"},
                   "url" => "https://mcp.example.test/mcp"
                 }
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/srv/load/vendor"]}
+              }
             },
             "cwd" => "/srv/load",
             "initialTurnsPage" => %{
@@ -124,6 +149,7 @@
               "sortDirection" => "desc"
             },
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/srv/load", "/srv/load/vendor"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-abc"
           }
@@ -157,7 +183,33 @@
       tag: :ok,
       writes: [
         %{
-          "id" => 4,
+          "id" => 5,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-def"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 5,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-def",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 6,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -168,12 +220,12 @@
                   "command" => "/usr/local/bin/tools-mcp",
                   "env" => %{"TOOLS_TOKEN" => "secret"}
                 }
-              },
-              "sandbox_workspace_write" => %{"writable_roots" => ["/srv/resume/vendor"]}
+              }
             },
             "cwd" => "/srv/resume",
             "excludeTurns" => true,
             "modelProvider" => "openai",
+            "runtimeWorkspaceRoots" => ["/srv/resume", "/srv/resume/vendor"],
             "sandbox" => "workspace-write",
             "threadId" => "thread-def"
           }

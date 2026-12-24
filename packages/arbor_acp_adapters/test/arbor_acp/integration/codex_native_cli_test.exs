@@ -113,4 +113,119 @@ defmodule Arbor.ACP.Integration.CodexNativeCLITest do
       %{managed_parameters_verified: true}
     end)
   end
+
+  test "the default handshake supports runtime workspace roots" do
+    Harness.with_client("workspace_roots", [native_mode: :shared, default_handshake: true], fn %{
+                                                                                                 client:
+                                                                                                   client,
+                                                                                                 root:
+                                                                                                   root
+                                                                                               } ->
+      cwd = Path.join(root, "project")
+      extra = Path.join(root, "extra")
+      File.mkdir_p!(cwd)
+      File.mkdir_p!(extra)
+
+      assert {:ok, %{"sessionId" => thread}} =
+               Native.new_session(client, cwd, additional_directories: [extra])
+
+      persist(client, thread)
+      assert {:ok, _} = Native.resume_session(client, thread, cwd)
+      %{workspace_reopen_verified: true}
+    end)
+  end
+
+  test "a cold resume restores the saved model and effort" do
+    Harness.with_client("cold_resume", [native_mode: :shared], fn %{client: client, root: root} ->
+      assert {:ok, %{"sessionId" => thread}} = Native.new_session(client, root)
+
+      Harness.request!(client, "thread/settings/update", %{
+        "threadId" => thread,
+        "model" => "gpt-5.2",
+        "effort" => "high"
+      })
+
+      persist(client, thread)
+      assert {:ok, _} = Arbor.ACP.Client.close_session(client, thread)
+      assert {:ok, _} = Arbor.ACP.Client.list_sessions(client, cwd: root)
+      assert {:ok, _} = Native.resume_session(client, thread, root)
+      read = Harness.request!(client, "thread/read", %{"threadId" => thread})
+      assert read["thread"]["model"] == "gpt-5.2"
+      assert read["thread"]["reasoningEffort"] == "high"
+      %{saved_settings_verified: true}
+    end)
+  end
+
+  test "load replaces live MCP tools and resume clears them" do
+    server = fn name ->
+      %{
+        "name" => "sample",
+        "type" => "stdio",
+        "command" => System.find_executable("node"),
+        "args" => [
+          "-e",
+          ~S"""
+          require('readline').createInterface({input: process.stdin}).on('line', line => {
+            const {id, method, params} = JSON.parse(line)
+            if (id == null) return
+            if (!['initialize', 'tools/list'].includes(method)) {
+              console.log(JSON.stringify({jsonrpc: '2.0', id, error: {code: -32601, message: 'Method not found'}}))
+              return
+            }
+            const result = method === 'initialize'
+              ? {protocolVersion: params.protocolVersion, capabilities: {tools: {}}, serverInfo: {name: 'sample', version: '1'}}
+              : {tools: [{name: process.argv[1], inputSchema: {type: 'object'}}]}
+            console.log(JSON.stringify({jsonrpc: '2.0', id, result}))
+          })
+          """,
+          name
+        ],
+        "env" => []
+      }
+    end
+
+    first = server.("before")
+    second = server.("after")
+
+    Harness.with_client(
+      "mcp_reopen",
+      [native_mode: :shared, default_handshake: true, trusted_mcp_servers: [first, second]],
+      fn %{client: client, root: root} ->
+        assert {:ok, %{"sessionId" => thread}} =
+                 Native.new_session(client, root, mcp_servers: [first])
+
+        assert {:error, %{"code" => -32_602}} =
+                 Native.load_session(client, thread, root, mcp_servers: [second])
+
+        persist(client, thread)
+        assert tools(client, thread) == ["before"]
+        assert {:ok, _} = Native.load_session(client, thread, root, mcp_servers: [second])
+        assert tools(client, thread) == ["after"]
+        assert {:ok, _} = Native.resume_session(client, thread, root, mcp_servers: [second])
+        assert tools(client, thread) == ["after"]
+        assert {:ok, _} = Native.resume_session(client, thread, root)
+        assert tools(client, thread) == []
+        %{mcp_refresh_verified: true}
+      end
+    )
+  end
+
+  defp persist(client, thread) do
+    Harness.request!(client, "thread/inject_items", %{
+      "threadId" => thread,
+      "items" => [
+        %{
+          "type" => "message",
+          "role" => "user",
+          "content" => [%{"type" => "input_text", "text" => "fixture"}]
+        }
+      ]
+    })
+  end
+
+  defp tools(client, thread) do
+    Harness.request!(client, "mcpServerStatus/list", %{"threadId" => thread})["data"]
+    |> Enum.filter(&(&1["name"] == "sample"))
+    |> Enum.flat_map(&Map.keys(&1["tools"]))
+  end
 end

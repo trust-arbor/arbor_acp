@@ -98,6 +98,32 @@
       writes: [
         %{
           "id" => 3,
+          "method" => "thread/read",
+          "params" => %{"includeTurns" => false, "threadId" => "thread-old"}
+        }
+      ]
+    }
+  },
+  %Arbor.ACP.Test.CodexGolden.Entry{
+    step: %{
+      kind: :inbound,
+      message: %{
+        "id" => 3,
+        "result" => %{
+          "thread" => %{
+            "id" => "thread-old",
+            "modelProvider" => "other",
+            "status" => %{"type" => "notLoaded"}
+          }
+        }
+      }
+    },
+    result: %{
+      skipped: true,
+      tag: :skip_and_write,
+      writes: [
+        %{
+          "id" => 4,
           "method" => "thread/resume",
           "params" => %{
             "approvalPolicy" => "on-request",
@@ -119,7 +145,7 @@
   %Arbor.ACP.Test.CodexGolden.Entry{
     step: %{
       kind: :inbound,
-      message: %{"error" => %{"code" => -32602, "message" => "thread not found"}, "id" => 3}
+      message: %{"error" => %{"code" => -32602, "message" => "thread not found"}, "id" => 4}
     },
     result: %{
       messages: [
